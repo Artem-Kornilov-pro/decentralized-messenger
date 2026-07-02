@@ -1,5 +1,12 @@
 import type { SignedMessageJSON } from '../crypto/signedMessage'
-import type { ApiError, HistoryResponse, LogEntry } from './types'
+import type {
+  ApiError,
+  ChatVerifyResult,
+  HistoryResponse,
+  InclusionProof,
+  LogEntry,
+  MessageVerification,
+} from './types'
 
 export class ApiRequestError extends Error {
   status: number
@@ -61,4 +68,27 @@ export async function fetchHistory(
   const params = new URLSearchParams({ from: String(from), limit: String(limit) })
   const resp = await fetch(`/chats/${encodeURIComponent(chatId)}/messages?${params}`)
   return parseOrThrow<HistoryResponse>(resp)
+}
+
+/** Verifies a single message: schema, entry hash, signature, and chain link. */
+export async function verifyMessage(
+  chatId: string,
+  sequence: number,
+): Promise<MessageVerification> {
+  const resp = await fetch(
+    `/chats/${encodeURIComponent(chatId)}/messages/${sequence}/verify`,
+  )
+  return parseOrThrow<MessageVerification>(resp)
+}
+
+/** Verifies the whole chat: hash chain, entry hashes, and every signature. */
+export async function verifyChat(chatId: string): Promise<ChatVerifyResult> {
+  const resp = await fetch(`/chats/${encodeURIComponent(chatId)}/verify`)
+  return parseOrThrow<ChatVerifyResult>(resp)
+}
+
+/** Fetches a Merkle inclusion proof for a message; 409 until its snapshot seals. */
+export async function fetchProof(chatId: string, sequence: number): Promise<InclusionProof> {
+  const resp = await fetch(`/chats/${encodeURIComponent(chatId)}/messages/${sequence}/proof`)
+  return parseOrThrow<InclusionProof>(resp)
 }

@@ -55,7 +55,7 @@ docker: ## Build the Docker image
 	docker build -f docker/Dockerfile -t $(DOCKER_IMAGE) .
 
 .PHONY: compose-up
-compose-up: ## Start the full stack (ScyllaDB, Redis, RabbitMQ, node)
+compose-up: ## Start the full stack (ScyllaDB, Redis, RabbitMQ, node, web)
 	docker compose up --build
 
 .PHONY: compose-down
