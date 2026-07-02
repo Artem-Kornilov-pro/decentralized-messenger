@@ -1,8 +1,63 @@
 .app {
-  max-width: 640px;
+  max-width: 880px;
   margin: 0 auto;
   padding: 1rem;
   font-family: system-ui, sans-serif;
+}
+
+.app-body {
+  display: flex;
+  gap: 1.5rem;
+  align-items: flex-start;
+}
+
+.chat-list {
+  flex: 0 0 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.chat-list-items {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.chat-list-items li {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.chat-list-items li.active .chat-list-select {
+  font-weight: bold;
+  background: #d6e9ff;
+}
+
+.chat-list-select {
+  flex: 1;
+  text-align: left;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #e0e0e0;
+  border-radius: 0.3rem;
+  background: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-list-leave {
+  padding: 0.2rem 0.5rem;
+  color: #c0392b;
+}
+
+.chat-list-empty {
+  color: #666;
+  font-size: 0.85rem;
 }
 
 .identity-gate {
