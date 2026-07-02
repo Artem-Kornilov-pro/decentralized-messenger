@@ -225,10 +225,13 @@ npm run dev    # http://localhost:5173, proxied to the API on :8080
 ```
 
 Either way, run a node first — the dev server proxies `/chats`, `/keys`,
-and `/healthz` to it. Each message has a "Verify" button (signature/hash-chain
-check) and a "Proof" button (Merkle inclusion proof, once the covering
-snapshot has sealed), and a "Verify chat" bar checks the whole log; see
-`web/src/chat` and `web/src/identity` for the current scope.
+and `/healthz` to it. A sidebar lets you join multiple chats and switch
+between them (membership is a local list in `localStorage` — the server has
+no such concept, chats are created implicitly by their first message). Each
+message has a "Verify" button (signature/hash-chain check) and a "Proof"
+button (Merkle inclusion proof, once the covering snapshot has sealed), and
+a "Verify chat" bar checks the whole log; see `web/src/chat`, `web/src/chats`,
+and `web/src/identity` for the current scope.
 
 ## Security Model
 
