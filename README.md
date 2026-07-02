@@ -210,18 +210,25 @@ participants share it out of band (copy/paste, via the chat's content-key
 panel). Without a content key, text still works but media can't be sent or
 viewed.
 
+The `web` service in `docker-compose.yml` runs the Vite dev server alongside
+the node — `make compose-up` (or `docker compose up --build`) starts both;
+the frontend is served at http://localhost:5173 and proxies `/chats`,
+`/keys`, and `/healthz` to the `messenger` service. Source changes on the
+host are picked up live via the bind-mounted `web/` volume.
+
+Without Docker:
+
 ```bash
 cd web
 npm install
 npm run dev    # http://localhost:5173, proxied to the API on :8080
 ```
 
-Run a node first (`make run` or the Docker stack above) — the dev server
-proxies `/chats`, `/keys`, and `/healthz` to `localhost:8080`. Each message
-has a "Verify" button (signature/hash-chain check) and a "Proof" button
-(Merkle inclusion proof, once the covering snapshot has sealed), and a
-"Verify chat" bar checks the whole log; see `web/src/chat` and
-`web/src/identity` for the current scope.
+Either way, run a node first — the dev server proxies `/chats`, `/keys`,
+and `/healthz` to it. Each message has a "Verify" button (signature/hash-chain
+check) and a "Proof" button (Merkle inclusion proof, once the covering
+snapshot has sealed), and a "Verify chat" bar checks the whole log; see
+`web/src/chat` and `web/src/identity` for the current scope.
 
 ## Security Model
 
