@@ -116,3 +116,29 @@
   color: #c0392b;
   margin: 0.4rem 0 0;
 }
+
+.chat-verify-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.chat-verify-valid,
+.verify-valid {
+  color: #2e7d32;
+}
+
+.chat-verify-invalid,
+.verify-invalid {
+  color: #c0392b;
+}
+
+.message-verify {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.3rem;
+  font-size: 0.7rem;
+}

@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiRequestError, fetchHistory, sendPhoto, sendText, sendVideo } from './client'
+import {
+  ApiRequestError,
+  fetchHistory,
+  fetchProof,
+  sendPhoto,
+  sendText,
+  sendVideo,
+  verifyChat,
+  verifyMessage,
+} from './client'
 import type { SignedMessageJSON } from '../crypto/signedMessage'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -63,6 +72,46 @@ describe('api client', () => {
 
     const [url] = vi.mocked(fetch).mock.calls[0]
     expect(url).toBe('/chats/demo/messages?from=5&limit=10')
+  })
+
+  it('fetches a single message verification result', async () => {
+    const result = { sequence: 3, valid: true }
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(result))
+
+    const got = await verifyMessage('demo', 3)
+
+    expect(got).toEqual(result)
+    const [url] = vi.mocked(fetch).mock.calls[0]
+    expect(url).toBe('/chats/demo/messages/3/verify')
+  })
+
+  it('fetches a whole-chat verification result', async () => {
+    const result = { valid: false, entries: 5, reason: 'broken chain at seq 2' }
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(result))
+
+    const got = await verifyChat('demo')
+
+    expect(got).toEqual(result)
+    const [url] = vi.mocked(fetch).mock.calls[0]
+    expect(url).toBe('/chats/demo/verify')
+  })
+
+  it('fetches a Merkle inclusion proof', async () => {
+    const proof = {
+      chat_id: 'demo',
+      sequence: 7,
+      entry_hash: 'abc',
+      snapshot_index: 0,
+      merkle_root: 'root',
+      proof: [{ hash: 'sib', is_left: true }],
+    }
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(proof))
+
+    const got = await fetchProof('demo', 7)
+
+    expect(got).toEqual(proof)
+    const [url] = vi.mocked(fetch).mock.calls[0]
+    expect(url).toBe('/chats/demo/messages/7/proof')
   })
 
   it('throws ApiRequestError with the server error message on failure', async () => {

@@ -3,6 +3,8 @@ import { useChat } from './useChat'
 import { useContentKey } from './useContentKey'
 import { ContentKeyPanel } from './ContentKeyPanel'
 import { MediaMessage } from './MediaMessage'
+import { MessageVerify } from './MessageVerify'
+import { ChatVerifyBar } from './ChatVerifyBar'
 import { base64ToBytes } from '../crypto/base64'
 import type { Identity } from '../identity/types'
 
@@ -45,6 +47,7 @@ export function ChatView({ chatId, identity }: Props) {
   return (
     <div className="chat-view">
       <ContentKeyPanel contentKey={contentKey} onGenerate={generate} onSetFromBase64={setFromBase64} />
+      <ChatVerifyBar chatId={chatId} />
 
       <div className="chat-status">
         {caughtUp ? 'live' : 'loading history…'}
@@ -66,6 +69,7 @@ export function ChatView({ chatId, identity }: Props) {
             ) : (
               <span className="text">{decodeText(entry.message.content)}</span>
             )}
+            <MessageVerify chatId={chatId} sequence={entry.sequence} />
           </li>
         ))}
       </ul>

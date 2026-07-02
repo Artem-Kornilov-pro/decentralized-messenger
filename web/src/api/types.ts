@@ -39,3 +39,33 @@ export interface StreamEvent {
 export interface ApiError {
   error: string
 }
+
+/** Mirrors chatlog.MessageVerification, from GET .../messages/{sequence}/verify. */
+export interface MessageVerification {
+  sequence: number
+  valid: boolean
+  reason?: string
+}
+
+/** Mirrors chatlog.VerifyResult, from GET /chats/{chatID}/verify. */
+export interface ChatVerifyResult {
+  valid: boolean
+  entries: number
+  reason?: string
+}
+
+/** Mirrors merkle.ProofNode: one sibling step of an inclusion proof. */
+export interface ProofNode {
+  hash: string
+  is_left: boolean
+}
+
+/** Mirrors chatlog.InclusionProof, from GET .../messages/{sequence}/proof. */
+export interface InclusionProof {
+  chat_id: string
+  sequence: number
+  entry_hash: string
+  snapshot_index: number
+  merkle_root: string
+  proof: ProofNode[]
+}
