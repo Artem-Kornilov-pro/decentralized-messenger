@@ -217,9 +217,11 @@ npm run dev    # http://localhost:5173, proxied to the API on :8080
 ```
 
 Run a node first (`make run` or the Docker stack above) — the dev server
-proxies `/chats`, `/keys`, and `/healthz` to `localhost:8080`. Proof/verify
-UI isn't built yet; see `web/src/chat` and `web/src/identity` for the
-current scope.
+proxies `/chats`, `/keys`, and `/healthz` to `localhost:8080`. Each message
+has a "Verify" button (signature/hash-chain check) and a "Proof" button
+(Merkle inclusion proof, once the covering snapshot has sealed), and a
+"Verify chat" bar checks the whole log; see `web/src/chat` and
+`web/src/identity` for the current scope.
 
 ## Security Model
 

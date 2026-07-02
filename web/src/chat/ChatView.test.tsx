@@ -17,6 +17,12 @@ vi.mock('./useContentKey', () => ({
 vi.mock('./MediaMessage', () => ({
   MediaMessage: () => <div data-testid="media-message" />,
 }))
+vi.mock('./MessageVerify', () => ({
+  MessageVerify: () => <div data-testid="message-verify" />,
+}))
+vi.mock('./ChatVerifyBar', () => ({
+  ChatVerifyBar: () => <div data-testid="chat-verify-bar" />,
+}))
 
 const identity: Identity = {
   senderId: 'alice',
