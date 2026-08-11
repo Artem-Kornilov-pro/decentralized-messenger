@@ -7,6 +7,7 @@ import { MessageVerify } from './MessageVerify'
 import { ChatVerifyBar } from './ChatVerifyBar'
 import { base64ToBytes } from '../crypto/base64'
 import type { Identity } from '../identity/types'
+import { useTranslation } from '../i18n/LanguageContext'
 
 interface Props {
   chatId: string
@@ -23,6 +24,7 @@ export function ChatView({ chatId, identity }: Props) {
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const { t } = useTranslation()
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -50,13 +52,13 @@ export function ChatView({ chatId, identity }: Props) {
       <ChatVerifyBar chatId={chatId} />
 
       <div className="chat-status">
-        {caughtUp ? 'live' : 'loading history…'}
+        {caughtUp ? t('chatView.statusLive') : t('chatView.statusLoading')}
         {error && <span className="chat-error"> — {error}</span>}
       </div>
 
       {!caughtUp && (
         <button type="button" onClick={() => void loadMore()}>
-          Load more
+          {t('chatView.loadMore')}
         </button>
       )}
 
@@ -67,7 +69,7 @@ export function ChatView({ chatId, identity }: Props) {
             {isMedia(entry.message.content_type) ? (
               <MediaMessage entry={entry} contentKey={contentKey} />
             ) : (
-              <span className="text">{decodeText(entry.message.content)}</span>
+              <span className="text">{decodeText(entry.message.content, t('chatView.unreadable'))}</span>
             )}
             <MessageVerify chatId={chatId} sequence={entry.sequence} />
           </li>
@@ -78,19 +80,19 @@ export function ChatView({ chatId, identity }: Props) {
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Type a message"
+          placeholder={t('chatView.composerPlaceholder')}
           autoFocus
         />
         <button type="submit" disabled={sending || draft.trim() === ''}>
-          Send
+          {t('chatView.send')}
         </button>
         <button
           type="button"
           disabled={!contentKey}
-          title={contentKey ? 'Attach a photo or video' : 'Set a content key first'}
+          title={contentKey ? t('chatView.attachTitleReady') : t('chatView.attachTitleNoKey')}
           onClick={() => fileInputRef.current?.click()}
         >
-          Attach
+          {t('chatView.attach')}
         </button>
         <input
           ref={fileInputRef}
@@ -104,10 +106,10 @@ export function ChatView({ chatId, identity }: Props) {
   )
 }
 
-function decodeText(base64Content: string): string {
+function decodeText(base64Content: string, unreadableLabel: string): string {
   try {
     return new TextDecoder().decode(base64ToBytes(base64Content))
   } catch {
-    return '(unreadable)'
+    return unreadableLabel
   }
 }

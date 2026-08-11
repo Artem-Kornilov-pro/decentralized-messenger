@@ -9,18 +9,18 @@ describe('IdentityGate', () => {
     const onCreate = vi.fn().mockResolvedValue(undefined)
     render(<IdentityGate onCreate={onCreate} />)
 
-    expect(screen.getByRole('button', { name: /generate identity/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /create identity/i })).toBeDisabled()
 
-    await userEvent.type(screen.getByPlaceholderText('display name'), 'alice')
-    expect(screen.getByRole('button', { name: /generate identity/i })).toBeEnabled()
+    await userEvent.type(screen.getByPlaceholderText('Display name'), 'alice')
+    expect(screen.getByRole('button', { name: /create identity/i })).toBeEnabled()
   })
 
   it('calls onCreate with the trimmed display name on submit', async () => {
     const onCreate = vi.fn().mockResolvedValue(undefined)
     render(<IdentityGate onCreate={onCreate} />)
 
-    await userEvent.type(screen.getByPlaceholderText('display name'), '  alice  ')
-    await userEvent.click(screen.getByRole('button', { name: /generate identity/i }))
+    await userEvent.type(screen.getByPlaceholderText('Display name'), '  alice  ')
+    await userEvent.click(screen.getByRole('button', { name: /create identity/i }))
 
     expect(onCreate).toHaveBeenCalledWith('alice')
   })
@@ -29,7 +29,7 @@ describe('IdentityGate', () => {
     const onCreate = vi.fn().mockResolvedValue(undefined)
     render(<IdentityGate onCreate={onCreate} />)
 
-    await userEvent.type(screen.getByPlaceholderText('display name'), '   ')
+    await userEvent.type(screen.getByPlaceholderText('Display name'), '   ')
     // The button is disabled, so the only way to "submit" is the form's
     // submit event directly (e.g. pressing Enter); the handler itself must
     // also guard against a blank trimmed value.
@@ -48,10 +48,10 @@ describe('IdentityGate', () => {
     )
     render(<IdentityGate onCreate={onCreate} />)
 
-    await userEvent.type(screen.getByPlaceholderText('display name'), 'alice')
-    await userEvent.click(screen.getByRole('button', { name: /generate identity/i }))
+    await userEvent.type(screen.getByPlaceholderText('Display name'), 'alice')
+    await userEvent.click(screen.getByRole('button', { name: /create identity/i }))
 
-    expect(screen.getByRole('button', { name: /generating/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /creating/i })).toBeDisabled()
     resolveCreate()
   })
 })

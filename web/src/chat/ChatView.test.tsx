@@ -92,7 +92,7 @@ describe('ChatView', () => {
     mockUseChat({ caughtUp: true })
     render(<ChatView chatId="c1" identity={identity} />)
 
-    expect(screen.getByText('live')).toBeInTheDocument()
+    expect(screen.getByText('Live')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /load more/i })).not.toBeInTheDocument()
   })
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { base64ToBytes } from '../crypto/base64'
 import { decrypt } from '../crypto/aesgcm'
 import type { LogEntry } from '../api/types'
+import { useTranslation } from '../i18n/LanguageContext'
 
 interface Props {
   entry: LogEntry
@@ -16,6 +17,7 @@ type Status = 'loading' | 'ready' | 'no-key' | 'error'
 export function MediaMessage({ entry, contentKey }: Props) {
   const [status, setStatus] = useState<Status>('loading')
   const [objectUrl, setObjectUrl] = useState<string | null>(null)
+  const { t } = useTranslation()
 
   useEffect(() => {
     if (!contentKey) {
@@ -50,13 +52,13 @@ export function MediaMessage({ entry, contentKey }: Props) {
   }, [entry.message.content, entry.message.content_type, contentKey])
 
   if (status === 'no-key') {
-    return <span className="media-placeholder">encrypted media — set the content key to view</span>
+    return <span className="media-placeholder">{t('media.noKey')}</span>
   }
   if (status === 'error') {
-    return <span className="media-placeholder">couldn't decrypt media</span>
+    return <span className="media-placeholder">{t('media.error')}</span>
   }
   if (status === 'loading' || !objectUrl) {
-    return <span className="media-placeholder">decrypting…</span>
+    return <span className="media-placeholder">{t('media.loading')}</span>
   }
 
   if (entry.message.content_type.startsWith('video/')) {

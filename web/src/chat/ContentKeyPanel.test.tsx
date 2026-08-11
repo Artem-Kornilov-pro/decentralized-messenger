@@ -12,15 +12,15 @@ describe('ContentKeyPanel', () => {
   it('shows a "no key" message and no copy field when there is no key', () => {
     render(<ContentKeyPanel contentKey={null} onGenerate={vi.fn()} onSetFromBase64={vi.fn()} />)
 
-    expect(screen.getByText(/no content key set/i)).toBeInTheDocument()
-    expect(screen.queryByLabelText('content key')).not.toBeInTheDocument()
+    expect(screen.getByText(/no encryption key set/i)).toBeInTheDocument()
+    expect(screen.queryByLabelText('encryption key')).not.toBeInTheDocument()
   })
 
   it('shows the current key base64-encoded and copies it on click', async () => {
     const key = new Uint8Array(32).fill(5)
     render(<ContentKeyPanel contentKey={key} onGenerate={vi.fn()} onSetFromBase64={vi.fn()} />)
 
-    const field = screen.getByLabelText('content key') as HTMLInputElement
+    const field = screen.getByLabelText('encryption key') as HTMLInputElement
     expect(field.value).toBe(btoa(String.fromCharCode(...key)))
 
     await userEvent.click(screen.getByRole('button', { name: /copy/i }))

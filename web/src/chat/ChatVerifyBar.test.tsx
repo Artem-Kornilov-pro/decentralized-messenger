@@ -18,9 +18,9 @@ describe('ChatVerifyBar', () => {
     vi.mocked(verifyChat).mockResolvedValue({ valid: true, entries: 12 })
     render(<ChatVerifyBar chatId="demo" />)
 
-    await userEvent.click(screen.getByRole('button', { name: /verify chat/i }))
+    await userEvent.click(screen.getByRole('button', { name: /verify whole chat/i }))
 
-    expect(await screen.findByText(/valid — 12 entries/)).toBeInTheDocument()
+    expect(await screen.findByText(/valid — 12 messages/)).toBeInTheDocument()
     expect(verifyChat).toHaveBeenCalledWith('demo')
   })
 
@@ -32,7 +32,7 @@ describe('ChatVerifyBar', () => {
     })
     render(<ChatVerifyBar chatId="demo" />)
 
-    await userEvent.click(screen.getByRole('button', { name: /verify chat/i }))
+    await userEvent.click(screen.getByRole('button', { name: /verify whole chat/i }))
 
     expect(await screen.findByText(/invalid — broken chain at seq 2/)).toBeInTheDocument()
   })
@@ -41,7 +41,7 @@ describe('ChatVerifyBar', () => {
     vi.mocked(verifyChat).mockRejectedValue(new Error('network down'))
     render(<ChatVerifyBar chatId="demo" />)
 
-    await userEvent.click(screen.getByRole('button', { name: /verify chat/i }))
+    await userEvent.click(screen.getByRole('button', { name: /verify whole chat/i }))
 
     expect(await screen.findByText('network down')).toBeInTheDocument()
   })
