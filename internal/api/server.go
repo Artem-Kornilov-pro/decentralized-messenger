@@ -214,6 +214,9 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if entries == nil {
+		entries = []models.LogEntry{}
+	}
 
 	resp := historyResponse{Messages: entries}
 	// A full page implies there may be more; advance the cursor past the last.
