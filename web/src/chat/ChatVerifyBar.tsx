@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { verifyChat } from '../api/client'
+import { useTranslation } from '../i18n/LanguageContext'
 
 interface Props {
   chatId: string
@@ -15,6 +16,7 @@ type Status =
  * /chats/{chatID}/verify, and reports the result. */
 export function ChatVerifyBar({ chatId }: Props) {
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
+  const { t } = useTranslation()
 
   const check = async () => {
     setStatus({ kind: 'checking' })
@@ -28,14 +30,19 @@ export function ChatVerifyBar({ chatId }: Props) {
 
   return (
     <div className="chat-verify-bar">
-      <button type="button" onClick={() => void check()} disabled={status.kind === 'checking'}>
-        {status.kind === 'checking' ? 'Verifying…' : 'Verify chat'}
+      <button
+        type="button"
+        onClick={() => void check()}
+        disabled={status.kind === 'checking'}
+        title={t('chatVerify.buttonTitle')}
+      >
+        {status.kind === 'checking' ? t('chatVerify.checking') : t('chatVerify.button')}
       </button>
       {status.kind === 'done' && (
         <span className={status.valid ? 'chat-verify-valid' : 'chat-verify-invalid'}>
           {status.valid
-            ? `valid — ${status.entries} entries`
-            : `invalid — ${status.reason ?? 'unknown reason'}`}
+            ? t('chatVerify.valid', { entries: status.entries })
+            : t('chatVerify.invalid', { reason: status.reason ?? t('verify.unknownReason') })}
         </span>
       )}
       {status.kind === 'error' && <span className="chat-verify-invalid">{status.message}</span>}

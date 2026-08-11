@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useTranslation } from '../i18n/LanguageContext'
 
 interface Props {
   chatIds: string[]
@@ -13,6 +14,7 @@ interface Props {
  * has no concept of it. */
 export function ChatList({ chatIds, activeChatId, onSelect, onJoin, onLeave }: Props) {
   const [draft, setDraft] = useState('')
+  const { t } = useTranslation()
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -24,19 +26,21 @@ export function ChatList({ chatIds, activeChatId, onSelect, onJoin, onLeave }: P
 
   return (
     <nav className="chat-list">
+      <h2 className="chat-list-title">{t('chatList.title')}</h2>
       <form className="join-chat" onSubmit={submit}>
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="chat ID (anything you and the other side agree on)"
+          placeholder={t('chatList.joinPlaceholder')}
         />
         <button type="submit" disabled={draft.trim() === ''}>
-          Join
+          {t('chatList.join')}
         </button>
       </form>
+      <p className="hint">{t('chatList.hint')}</p>
 
       {chatIds.length === 0 ? (
-        <p className="chat-list-empty">No chats yet — join one above.</p>
+        <p className="chat-list-empty">{t('chatList.empty')}</p>
       ) : (
         <ul className="chat-list-items">
           {chatIds.map((chatId) => (
@@ -47,7 +51,7 @@ export function ChatList({ chatIds, activeChatId, onSelect, onJoin, onLeave }: P
               <button
                 type="button"
                 className="chat-list-leave"
-                title="Remove from this list (does not delete the chat)"
+                title={t('chatList.leaveTitle')}
                 onClick={() => onLeave(chatId)}
               >
                 &times;

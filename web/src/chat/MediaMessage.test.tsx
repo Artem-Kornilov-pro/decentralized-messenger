@@ -45,7 +45,7 @@ describe('MediaMessage', () => {
   it('shows a placeholder and never decrypts when there is no content key', () => {
     render(<MediaMessage entry={entry('image/jpeg')} contentKey={null} />)
 
-    expect(screen.getByText(/set the content key to view/)).toBeInTheDocument()
+    expect(screen.getByText(/set the encryption key above to view/i)).toBeInTheDocument()
     expect(decrypt).not.toHaveBeenCalled()
   })
 
@@ -71,7 +71,7 @@ describe('MediaMessage', () => {
     vi.mocked(decrypt).mockRejectedValueOnce(new Error('bad key'))
     render(<MediaMessage entry={entry('image/jpeg')} contentKey={contentKey} />)
 
-    expect(await screen.findByText(/couldn't decrypt/)).toBeInTheDocument()
+    expect(await screen.findByText(/couldn't decrypt/i)).toBeInTheDocument()
   })
 
   it('revokes the object URL on unmount', async () => {

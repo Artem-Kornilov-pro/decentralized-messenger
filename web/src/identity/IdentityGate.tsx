@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useTranslation } from '../i18n/LanguageContext'
 
 interface Props {
   onCreate: (senderId: string) => Promise<unknown>
@@ -10,6 +11,7 @@ interface Props {
 export function IdentityGate({ onCreate }: Props) {
   const [senderId, setSenderId] = useState('')
   const [busy, setBusy] = useState(false)
+  const { t } = useTranslation()
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -26,16 +28,17 @@ export function IdentityGate({ onCreate }: Props) {
   return (
     <form className="identity-gate" onSubmit={submit}>
       <h1>decentralized-messenger</h1>
-      <p>Pick a display name. An Ed25519 key pair is generated and stored only in this browser.</p>
+      <p>{t('identity.description')}</p>
       <input
         value={senderId}
         onChange={(e) => setSenderId(e.target.value)}
-        placeholder="display name"
+        placeholder={t('identity.placeholder')}
         autoFocus
       />
       <button type="submit" disabled={busy || senderId.trim() === ''}>
-        {busy ? 'Generating…' : 'Generate identity'}
+        {busy ? t('identity.submitBusy') : t('identity.submit')}
       </button>
+      <p className="hint">{t('identity.hint')}</p>
     </form>
   )
 }

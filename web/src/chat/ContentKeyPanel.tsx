@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { bytesToBase64 } from '../crypto/base64'
+import { useTranslation } from '../i18n/LanguageContext'
 
 interface Props {
   contentKey: Uint8Array | null
@@ -14,6 +15,7 @@ export function ContentKeyPanel({ contentKey, onGenerate, onSetFromBase64 }: Pro
   const [pasted, setPasted] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const { t } = useTranslation()
 
   const currentB64 = contentKey ? bytesToBase64(contentKey) : ''
 
@@ -35,30 +37,31 @@ export function ContentKeyPanel({ contentKey, onGenerate, onSetFromBase64 }: Pro
 
   return (
     <div className="content-key-panel">
+      <h2 className="content-key-title">{t('contentKey.title')}</h2>
+      <p className="hint">{t('contentKey.explain')}</p>
+
       {contentKey ? (
         <div className="content-key-current">
-          <input readOnly value={currentB64} aria-label="content key" />
+          <input readOnly value={currentB64} aria-label={t('contentKey.label')} />
           <button type="button" onClick={() => void copy()}>
-            {copied ? 'Copied' : 'Copy'}
+            {copied ? t('contentKey.copied') : t('contentKey.copy')}
           </button>
         </div>
       ) : (
-        <p className="content-key-missing">
-          No content key set for this chat — photos/videos can't be sent or viewed until one is.
-        </p>
+        <p className="content-key-missing">{t('contentKey.missing')}</p>
       )}
 
       <div className="content-key-paste">
         <input
           value={pasted}
           onChange={(e) => setPasted(e.target.value)}
-          placeholder="paste a key from another participant"
+          placeholder={t('contentKey.pastePlaceholder')}
         />
         <button type="button" onClick={usePasted} disabled={pasted.trim() === ''}>
-          Use
+          {t('contentKey.use')}
         </button>
         <button type="button" onClick={onGenerate}>
-          Generate new key
+          {t('contentKey.generate')}
         </button>
       </div>
       {error && <p className="content-key-error">{error}</p>}
