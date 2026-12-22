@@ -14,6 +14,9 @@ Set a base URL for the snippets below:
 BASE=http://localhost:8080
 ```
 
+In the Docker stack, http://localhost:8000 serves the web client and proxies
+only `/chats/`; the node itself is on port 8080.
+
 ## Conventions
 
 - All request and response bodies are JSON.
@@ -69,7 +72,8 @@ curl -s -X POST $BASE/keys
 
 ### `POST /keys/content`
 
-Mint a 32-byte AES-256 content key for encrypting message bodies and photos.
+Mint a 32-byte AES-256 content key for encrypting messages, photos and videos.
+The web client generates its keys in the browser and never calls this.
 
 ```bash
 curl -s -X POST $BASE/keys/content
@@ -203,7 +207,7 @@ curl -s $BASE/chats/demo/messages/0/verify
 ### `POST /chats/{chatID}/photos`
 
 Encrypt a photo with the chat's content key, sign the ciphertext locally, and
-append it. The server stores and signs **only ciphertext** — it never sees the
+append it. The server stores **only ciphertext** — it never sees the
 content key (or a private key). Plaintext is capped at 10 MiB, `content_type`
 must be `image/*`, and unencrypted photos are rejected.
 
@@ -254,7 +258,9 @@ API (e.g. a local dev server) needs to be able to open this connection.
 ### `GET /chats/{chatID}/verify`
 
 Walk the entire log: check the hash chain, recompute every entry hash, and
-verify every signature.
+verify every signature. This is the server's own opinion, useful for
+monitoring; a client that does not trust the server should repeat the check on
+the entries it downloads, as the web client does.
 
 ```bash
 curl -s $BASE/chats/demo/verify
@@ -302,6 +308,10 @@ Every endpoint except `/healthz` is throttled per client IP with a token
 bucket (default `5` requests/second, burst `20`, configurable via the node's
 `-rate-limit-rps`/`-rate-limit-burst` flags). Exceeding it returns `429` with
 a `Retry-After` header; back off and retry.
+
+The limit applies to the address of the TCP peer. Behind a reverse proxy, set
+`TRUSTED_PROXIES` so that the node uses `X-Forwarded-For` instead; the header is
+ignored when it comes from anyone else.
 
 ## Schema version
 

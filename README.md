@@ -1,294 +1,183 @@
 # Decentralized Messenger
 
 [![CI](https://github.com/Artem-Kornilov-pro/decentralized-messenger/actions/workflows/ci.yml/badge.svg)](https://github.com/Artem-Kornilov-pro/decentralized-messenger/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A decentralized messenger with cryptographic message verification — no blockchain required. Written in **Go**.
+A messenger that does not ask you to trust its server. Messages are signed and
+encrypted in the browser, stored in a tamper-evident log, and checked again by
+every reader. The backend is written in Go, the frontend in React and
+TypeScript.
 
-## Concept
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
+  <img src="docs/images/chat-light.png" alt="A chat with encrypted, verified messages and a photo">
+</picture>
 
-Instead of a traditional blockchain, the system uses a **three-layer hybrid security model**:
+## Features
 
-| Layer | Mechanism | Guarantee |
-|-------|-----------|-----------|
-| 1 | Append-only log with chained hashes | Tamper-evident message history |
-| 2 | Ed25519 digital signatures per message | Undeniable authorship |
-| 3 | Merkle trees with periodic snapshots | Efficient integrity proofs |
+- **Signed messages.** Every message carries an Ed25519 signature made in the
+  browser. Private keys never leave it.
+- **End-to-end encryption.** Text, photos (up to 10 MiB) and videos (up to
+  50 MiB) are encrypted with AES-256-GCM. The server stores only ciphertext.
+- **Tamper-evident history.** Entries form a hash chain, and every 100 messages
+  are sealed with a Merkle root.
+- **Verification on the client.** The browser checks each message it shows, can
+  check a whole chat, and can verify a Merkle proof for a single message.
+- **Live updates** over WebSocket, with automatic reconnection.
+- **Several nodes** can serve the same chats at once without forking the log.
+- **English and Russian** interface, light and dark theme, mobile layout.
 
-### How It Works
+## Quick start
 
-1. The sender signs a message with their **Ed25519 private key**
-2. The record is appended to the log with the **hash of the previous entry**
-3. The chat's **Merkle tree is updated**
-4. Every 100 messages a **snapshot** (Merkle root) is created automatically
-5. New participants **sync via the latest snapshot** + new log entries — no full history download needed
-6. Any participant can verify that no messages were deleted or altered by **walking the hash chain** and verifying signatures
-
-### Advantages over Blockchain
-
-- **High performance** — no mining or consensus protocol
-- **GDPR-friendly** — configurable retention policies
-- **Small storage footprint** — only hashes and signatures, not full blocks
-- **Simple sync** — compare Merkle roots between nodes
-- **No smart contracts** needed for basic messenger operations
-
-## Architecture
-
-```
-cmd/
-└── messenger/        # Node entrypoint (HTTP server + -demo mode)
-internal/
-├── models/           # Core types: SignedMessage, LogEntry, MerkleSnapshot
-├── crypto/           # Ed25519 key management, signing, verification
-├── merkle/           # Merkle root + inclusion proofs
-├── chatlog/          # Append-only log: chaining, snapshots, verify, sync
-├── storage/          # Persistence port: in-memory + ScyllaDB adapters
-├── cache/            # Cache port: in-memory + Redis adapters
-├── broker/           # Event port: in-memory + RabbitMQ adapters
-├── service/          # High-level messenger façade
-└── api/              # HTTP/JSON API (net/http)
-```
-
-The domain layer (`models`, `crypto`, `merkle`, `chatlog`) depends only on the
-Go standard library. Infrastructure is hidden behind three ports —
-`storage.Storage`, `cache.Cache`, `broker.Broker` — each with a zero-dependency
-in-memory implementation (the default) and a production adapter:
-
-| Port | In-memory default | Production adapter |
-|------|-------------------|--------------------|
-| `storage.Storage` | `storage.InMemoryStorage` | ScyllaDB (`gocql`) |
-| `cache.Cache` | `cache.InMemory` | Redis (`go-redis`) |
-| `broker.Broker` | `broker.InMemory` | RabbitMQ (`amqp091`) |
-
-## Tech Stack
-
-| Component | Technology |
-|-----------|------------|
-| Core logic & crypto | Go 1.24 (stdlib `crypto/ed25519`, `crypto/sha256`) |
-| Message log storage | ScyllaDB (immutable critical data) |
-| Snapshot cache | Redis |
-| Node synchronization | RabbitMQ |
-| HTTP API | `net/http` |
-| Real-time push | WebSocket (`gorilla/websocket`) |
-| Monitoring | Grafana + Loki |
-| Containerization | Docker |
-
-## Getting Started
-
-### Prerequisites
-
-- Go 1.24+
-- Docker & Docker Compose (for the full infrastructure stack)
-
-### Build & test
+You need Docker with Compose.
 
 ```bash
 git clone https://github.com/Artem-Kornilov-pro/decentralized-messenger.git
 cd decentralized-messenger
-
-go build ./...
-go test ./...
+docker compose up --build
 ```
 
-Common tasks are wrapped in a `Makefile` (`make help` lists them):
+Open http://localhost:8000. The first start takes about a minute while ScyllaDB
+initialises.
+
+To try a conversation, open a second browser profile or a private window:
+
+1. Pick a name in each window and join the same chat ID.
+2. In the first window, open the encryption panel, generate a key and copy it.
+3. Paste the key into the second window.
+
+`make compose-down` stops the stack and keeps the data; `make compose-clean`
+deletes the data too.
+
+### Without Docker
+
+You need Go 1.24+ and Node.js 22+. This keeps everything in memory, so messages
+are lost when the node stops.
 
 ```bash
-make check        # gofmt-check + vet + build + test (the CI suite)
-make demo         # run the in-process demonstration
-make run          # start the HTTP node
-make docker       # build the Docker image
-make compose-up   # start the full stack
+go run ./cmd/messenger          # API on http://localhost:8080
+cd web && npm install && npm run dev   # UI on http://localhost:5173 (second terminal)
 ```
 
-### Run the demo
+`go run ./cmd/messenger -demo` signs, chains, verifies and syncs a few messages
+in the terminal without starting a server.
 
-A self-contained demonstration of signing, hash-chaining, and verification:
+## How it works
+
+```mermaid
+flowchart LR
+  A[Browser<br>sign, encrypt, verify] -->|HTTP| W[nginx]
+  W --> N1[Node]
+  W -.WebSocket.-> A
+  N1 -->|log, snapshots| S[(ScyllaDB)]
+  N1 -->|snapshot cache| R[(Redis)]
+  N1 <-->|events| Q[[RabbitMQ]]
+  Q <--> N2[Other nodes]
+  N2 --> S
+```
+
+1. The browser encrypts the content, signs the ciphertext and sends the result.
+2. A node checks the signature and appends the message together with the hash of
+   the previous entry.
+3. After every 100 messages it stores a snapshot: the Merkle root of that range.
+4. The node announces the new entry. Browsers fetch it, verify it and only then
+   decrypt it.
+
+[docs/architecture.md](docs/architecture.md) covers the data flow, the storage
+layout and behaviour under failure. [docs/api.md](docs/api.md) describes the
+HTTP API.
+
+## What is protected and what is not
+
+| Situation | Result |
+|-----------|--------|
+| The server or database alters a message | Detected: the signature and entry hash no longer match |
+| Someone posts under another person's key | Rejected: they cannot produce the signature |
+| A message is replayed or copied to another chat | Rejected: the message and chat IDs are signed |
+| The server reads an encrypted message | Impossible without the chat key |
+
+This is a learning project and has not been audited. Its known limits:
+
+- **Omission.** Authors sign messages, but nobody signs the order of the log.
+  Whoever controls the database can drop messages and rebuild the hashes. Only
+  a reader who remembers an earlier entry hash or Merkle root would notice.
+- **Names are not unique.** Anyone can call themselves "alice". Compare the
+  fingerprint shown next to the name.
+- **Chats have no access control.** Anyone who knows a chat ID can read its
+  unencrypted messages and post to it. Set a chat key for anything private.
+- **Keys are simple.** Participants pass the chat key to each other themselves,
+  it does not rotate, and there is no forward secrecy. Keys are kept in the
+  browser's local storage.
+- **Metadata is visible.** The server sees names, times, file names and sizes.
+- **Nodes share one database.** They trust the same ScyllaDB cluster rather than
+  replicating independently, so the trust is decentralized, not the storage.
+
+Browsers offer the required cryptography only on `localhost` and over HTTPS, so
+put a TLS proxy in front before opening the app from another machine.
+
+## Configuration
+
+Without any settings a node keeps everything in memory. Each variable below
+switches on one production adapter or option.
+
+| Variable | Purpose |
+|----------|---------|
+| `SCYLLA_HOSTS` | Comma-separated ScyllaDB hosts |
+| `SCYLLA_KEYSPACE` | Keyspace, created if missing (default `messenger`) |
+| `SCYLLA_REPLICATION_FACTOR` | Replication factor for a new keyspace (default `1`) |
+| `REDIS_ADDR`, `REDIS_PASSWORD` | Redis for the snapshot cache |
+| `RABBITMQ_URL` | RabbitMQ for events between nodes |
+| `TRUSTED_PROXIES` | IPs or CIDRs whose `X-Forwarded-For` is believed |
+| `LOG_FORMAT` | `json` for structured logs, otherwise plain text |
+
+| Flag | Purpose |
+|------|---------|
+| `-addr` | Listen address (default `:8080`) |
+| `-rate-limit-rps`, `-rate-limit-burst` | Requests per client IP (default `5` per second, burst `20`); `0` requests per second turns the limit off |
+| `-trusted-proxies` | Same as `TRUSTED_PROXIES` |
+| `-healthcheck` | Probe a running node and exit, for container health checks |
+
+Behind a reverse proxy, set `TRUSTED_PROXIES` to its address. Otherwise all
+clients share one rate limit.
+
+## Monitoring
 
 ```bash
-go run ./cmd/messenger -demo
+docker compose --profile monitoring up --build
 ```
 
-### Run the HTTP node
+This adds Grafana on http://localhost:3000 with a dashboard of request rates,
+latency, errors and logs. Request logs never contain chat IDs.
+
+![Grafana dashboard](docs/images/grafana.png)
+
+## Development
 
 ```bash
-go run ./cmd/messenger -addr :8080
+make check              # format, vet, build and test the backend
+make web-check          # lint, test and build the frontend
+make test-integration   # run the Go tests against ScyllaDB, Redis and RabbitMQ
+make help               # everything else
 ```
 
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET`  | `/healthz` | Liveness probe |
-| `POST` | `/keys` | Generate an Ed25519 key pair (dev only) |
-| `POST` | `/keys/content` | Generate a symmetric content key (dev only) |
-| `POST` | `/chats/{chatID}/messages` | Append a pre-signed text message |
-| `GET`  | `/chats/{chatID}/messages` | List history (`?from=&limit=`, paginated) |
-| `GET`  | `/chats/{chatID}/messages/{sequence}` | Fetch a single message by sequence |
-| `GET`  | `/chats/{chatID}/messages/{sequence}/proof` | Merkle inclusion proof for a message |
-| `GET`  | `/chats/{chatID}/messages/{sequence}/verify` | Verify a single message |
-| `POST` | `/chats/{chatID}/photos` | Append a pre-signed, encrypted photo |
-| `POST` | `/chats/{chatID}/videos` | Append a pre-signed, encrypted video |
-| `GET`  | `/chats/{chatID}/verify` | Verify full chat integrity |
-| `GET`  | `/chats/{chatID}/sync` | Get the catch-up bundle for a new participant |
-| `GET`  | `/chats/{chatID}/ws` | WebSocket stream of new-entry/snapshot events |
-
-Clients sign messages locally and never send a private key to the server:
-
-```go
-priv, pub, _ := crypto.GenerateKeyPair() // persisted locally by the client
-
-msg := models.NewMessage("demo", "alice", pub, []byte("hello"), models.ContentTypeText, "", false)
-msg = crypto.SignMessage(msg, priv)
-
-body, _ := json.Marshal(msg)
-http.Post("http://localhost:8080/chats/demo/messages", "application/json", bytes.NewReader(body))
+```
+cmd/messenger/      node entry point
+internal/
+  models/           messages, log entries, snapshots
+  crypto/           Ed25519 signatures, AES-256-GCM
+  merkle/           Merkle roots and inclusion proofs
+  chatlog/          append, verify, snapshot, sync
+  storage/          in-memory and ScyllaDB
+  cache/            in-memory and Redis
+  broker/           in-memory and RabbitMQ
+  ratelimit/        per-client token bucket
+  service/          use cases behind the API
+  api/              HTTP and WebSocket
+web/                React frontend
+docker/             node image and monitoring configuration
 ```
 
-```bash
-# verify the whole chat
-curl localhost:8080/chats/demo/verify
-```
-
-See [docs/api.md](docs/api.md) for the full request/response shapes, the
-photo/video/WebSocket flows, and a `curl`-only walkthrough of the read-only
-endpoints.
-
-### Configuration
-
-The node picks an adapter per port based on environment variables; unset means
-the in-memory default. This lets the same binary run standalone or against the
-full stack.
-
-| Variable | Effect |
-|----------|--------|
-| `SCYLLA_HOSTS` | Comma-separated ScyllaDB hosts → ScyllaDB storage |
-| `SCYLLA_KEYSPACE` | Keyspace name (default `messenger`) |
-| `SCYLLA_REPLICATION_FACTOR` | Replication factor used when the node creates the keyspace (default `1`) |
-| `REDIS_ADDR` | `host:port` → Redis cache |
-| `REDIS_PASSWORD` | Redis auth (optional) |
-| `RABBITMQ_URL` | `amqp://…` → RabbitMQ broker |
-
-On startup the node waits up to two minutes for ScyllaDB and RabbitMQ to accept
-connections, then creates the keyspace and tables if they do not exist yet.
-
-### Operational hardening
-
-The HTTP node is built for unattended operation rather than just demos:
-
-- **Request timeouts** — `ReadHeaderTimeout` (5s), `ReadTimeout` (2m),
-  `WriteTimeout` (2m), and `IdleTimeout` (120s) bound slow clients and defend
-  against slowloris-style attacks.
-- **Body size limit** — request bodies are capped at 72 MiB (headroom for a
-  base64-encoded 50 MiB video); larger uploads get `413`.
-- **Per-IP rate limiting** — every endpoint except `/healthz` is throttled per
-  client IP via a token bucket (`-rate-limit-rps`, default `5`;
-  `-rate-limit-burst`, default `20`); a client beyond its budget gets `429
-  Too Many Requests` with a `Retry-After` header. Set `-rate-limit-rps=0` to
-  disable. Note this keys on the immediate TCP peer, not
-  `X-Forwarded-For` — behind a reverse proxy, every client shares the proxy's
-  budget unless you front it with your own limiting.
-- **Graceful shutdown** — on `SIGINT`/`SIGTERM` the server stops accepting new
-  connections and drains in-flight requests within a 15s deadline before
-  exiting, so deploys and restarts don't drop active requests.
-- **Liveness** — `GET /healthz` for container/orchestrator probes.
-
-### Run the infrastructure stack
-
-```bash
-docker compose up
-```
-
-The `messenger` service is pre-wired to the ScyllaDB, Redis, and RabbitMQ
-containers via the environment variables above.
-
-## Frontend
-
-A React/TypeScript SPA in [`web/`](web/) — generate a local Ed25519 identity,
-join a chat by ID, and send/receive text, photo, and video messages live
-over `/ws`. It signs every message client-side (see "Client-side signing"
-below); the server never sees a private key.
-
-Photos/videos are AES-256-GCM-encrypted with a per-chat content key (see
-"Encrypted content" below) that the frontend generates and stores locally —
-participants share it out of band (copy/paste, via the chat's content-key
-panel). Without a content key, text still works but media can't be sent or
-viewed.
-
-The `web` service in `docker-compose.yml` runs the Vite dev server alongside
-the node — `make compose-up` (or `docker compose up --build`) starts both;
-the frontend is served at http://localhost:5173 and proxies `/chats`,
-`/keys`, and `/healthz` to the `messenger` service. Source changes on the
-host are picked up live via the bind-mounted `web/` volume.
-
-Without Docker:
-
-```bash
-cd web
-npm install
-npm run dev    # http://localhost:5173, proxied to the API on :8080
-```
-
-Either way, run a node first — the dev server proxies `/chats`, `/keys`,
-and `/healthz` to it. A sidebar lets you join multiple chats and switch
-between them (membership is a local list in `localStorage` — the server has
-no such concept, chats are created implicitly by their first message). Each
-message has a "Verify" button (signature/hash-chain check) and a "Proof"
-button (Merkle inclusion proof, once the covering snapshot has sealed), and
-a "Verify chat" bar checks the whole log; see `web/src/chat`, `web/src/chats`,
-and `web/src/identity` for the current scope.
-
-## Security Model
-
-Every message in the system satisfies three cryptographic properties:
-
-- **Authenticity** — Ed25519 signature proves the message came from the claimed sender
-- **Integrity** — the chained hash makes any modification of a past message detectable
-- **Completeness** — Merkle root snapshots let any party prove no messages are missing
-
-### Inclusion proofs
-
-`GET /chats/{chatID}/messages/{sequence}/proof` returns a **Merkle inclusion
-proof**: the entry hash, the sibling hashes along its path, and the snapshot's
-Merkle root. A participant verifies a message belongs to the chat's history by
-recomputing the root from the entry hash and the proof — without downloading the
-full log. Proofs become available once the covering snapshot is sealed (every
-100 messages); requesting one earlier returns `409 Conflict`.
-
-### Client-side signing
-
-Clients build and sign messages locally (`models.NewMessage` +
-`crypto.SignMessage`) and submit only the result — a server never sees a
-private key, only the resulting signature. The `chat_id` a client signed must
-match the `chatID` in the URL; the server binds it from the path, so a
-message signed for one chat is rejected (`422`) if posted to another.
-
-### Encrypted content (text, photos & videos)
-
-Message bodies and attachments can be encrypted with a per-chat symmetric key
-(**AES-256-GCM**) before they ever reach the server:
-
-- The client encrypts the content and signs the **ciphertext**. The server
-  stores and verifies only ciphertext — it never sees the content key, so it
-  cannot read messages, photos, or videos.
-- A node can still verify authorship and integrity (the signature and hash
-  chain cover the ciphertext), keeping the security model intact.
-- Only clients holding the chat's content key can decrypt. GCM authentication
-  also detects any tampering with the stored bytes.
-
-Photos are sent via `POST /chats/{chatID}/photos` (plaintext capped at 10
-MiB) and videos via `POST /chats/{chatID}/videos` (capped at 50 MiB), each
-with the encrypted bytes, MIME type, and an optional filename. The message
-carries `content_type`, `filename`, and an `encrypted` flag, all bound into
-the signature.
-
-### Real-time delivery
-
-`GET /chats/{chatID}/ws` upgrades to a WebSocket and pushes a small
-notification for every new entry or sealed snapshot, so clients don't have to
-poll history. Clients still fetch the actual message via the REST endpoints —
-the socket only carries "something changed" events.
-
-See [docs/api.md](docs/api.md) for the full HTTP API with examples (including
-the signed-message, encrypted-photo/video, and WebSocket flows, and
-inclusion-proof verification), and [docs/architecture.md](docs/architecture.md)
-for diagrams and data flow.
+CI runs all of these checks and starts the complete stack on every pull request.
 
 ## License
 

@@ -1,80 +1,97 @@
 # Architecture
 
-## Security Model
+## Layers
+
+The core (`models`, `crypto`, `merkle`, `chatlog`) knows nothing about databases
+or HTTP. Infrastructure sits behind three interfaces, each with an in-memory
+implementation for development and tests:
+
+| Interface | In memory | Production |
+|-----------|-----------|------------|
+| `storage.Storage` | `InMemoryStorage` | ScyllaDB |
+| `cache.Cache` | `InMemory` | Redis |
+| `broker.Broker` | `InMemory` | RabbitMQ |
+
+## The log
+
+Each chat is an append-only log. An entry's hash covers its position, the
+previous hash and the signed message:
 
 ```
-┌─────────────────────────────────────────────────┐
-│                  Sender                         │
-│  message ──► Ed25519 sign ──► SignedMessage     │
-└──────────────────────┬──────────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────────┐
-│              Append-Only Log                    │
-│                                                 │
-│  [entry_0: hash_0 = H(msg_0 | "genesis")]       │
-│  [entry_1: hash_1 = H(msg_1 | hash_0)]          │
-│  [entry_2: hash_2 = H(msg_2 | hash_1)]          │
-│  ...                                            │
-│  [entry_99: hash_99 = H(msg_99 | hash_98)]      │
-│       │                                         │
-│       └──► Merkle snapshot (root_0)             │
-│  [entry_100 ...]                                │
-└─────────────────────────────────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────────┐
-│              Merkle Tree                        │
-│                                                 │
-│              root                               │
-│             /    \                              │
-│           h01    h23                            │
-│          /   \  /   \                           │
-│         h0  h1 h2  h3   ← entry hashes         │
-└─────────────────────────────────────────────────┘
+message_digest = SHA-256(signing_payload || signature)
+entry_hash     = SHA-256("<sequence>:<prev_hash>:<message_digest>")
 ```
 
-## Data Flow
+The first entry uses 64 zeros as `prev_hash`. The signing payload is JSON with
+sorted keys and includes the schema version, message ID, chat ID, sender, public
+key, content, content type, filename, encryption flag and timestamp. Changing
+any of them breaks the signature.
 
 ```
-Client
-  ├──► crypto.SignMessage()          # Ed25519 signature, computed locally
-  └──► API (net/http) ──► service.Submit()
-             │
-             ├──► chatlog.Append()           # re-verify signature; append-only log entry (chained hash)
-             ├──► merkle.Root()              # update Merkle tree (every 100 msgs)
-             ├──► storage.Storage            # persist log + snapshots (ScyllaDB)
-             ├──► cache (Redis)              # sealed snapshots, for proofs
-             └──► broker (RabbitMQ) ──► WebSocket (/chats/{chatID}/ws) ──► subscribed clients
+entry 0 ──► entry 1 ──► … ──► entry 99 ──► entry 100 ──► …
+└──────── snapshot 0 ─────────────────┘   └── snapshot 1 …
+             Merkle root
 ```
 
-## Snapshot Cycle
+Every 100 entries are sealed in a snapshot with the Merkle root of their hashes.
+A single message can then be proved to belong to the snapshot with about seven
+hashes instead of the whole range.
 
-Every 100 log entries:
-1. Collect `entry_hash` values for entries N–N+99
-2. Build Merkle tree → compute root
-3. Persist `MerkleSnapshot` to ScyllaDB
-4. Publish snapshot event to RabbitMQ
+## Sending a message
 
-A snapshot that fails to save does not fail the message that triggered it; the
-window is sealed on the next proof request or at the next boundary.
+```mermaid
+sequenceDiagram
+  participant A as Sender's browser
+  participant N as Node
+  participant S as ScyllaDB
+  participant Q as RabbitMQ
+  participant B as Reader's browser
+  A->>A: encrypt, sign
+  A->>N: POST message
+  N->>N: check signature and limits
+  N->>S: read the last entry
+  N->>S: INSERT IF NOT EXISTS
+  N->>Q: publish event
+  N-->>A: 201, log entry
+  Q-->>N: event, on every node
+  N-->>B: WebSocket notification
+  B->>N: fetch new entries
+  B->>B: verify, decrypt
+```
 
-## Concurrent Nodes
+WebSocket events only say that something changed. The browser always fetches the
+entry over HTTP and verifies it before display.
 
-Several nodes can serve the same chat over one ScyllaDB cluster. Each append is
-a lightweight transaction (`INSERT … IF NOT EXISTS`) on `(chat_id, sequence)`:
-one node wins a sequence number, the others re-read the tip and retry, so the
-chain never forks.
+## Several nodes
 
-## Large Content
+Nodes can serve the same chat over one ScyllaDB cluster. An append is a
+lightweight transaction on `(chat_id, sequence)`: one node wins a position, the
+others read the new tip and retry, so the chain never forks. RabbitMQ carries
+events between nodes, so a reader connected to one node sees messages sent
+through another.
+
+## Large content
 
 ScyllaDB rejects writes above 16 MiB, so content over 256 KiB is stored in 1 MiB
 chunks in `content_chunks`, addressed by its SHA-256. Chunks are written before
-the entry that refers to them.
+the entry that refers to them, so an interrupted upload never leaves a broken
+message in the log.
 
-## New Participant Sync
+## Failures
 
-1. Fetch the latest `MerkleSnapshot` from the nearest node
-2. Verify the Merkle root matches the claimed entry hashes
-3. Download only log entries since the snapshot's `to_sequence`
-4. Walk the hash chain forward from the snapshot's last hash
+| Failure | Behaviour |
+|---------|-----------|
+| ScyllaDB or RabbitMQ is not ready at startup | The node keeps trying for two minutes, then exits |
+| RabbitMQ goes away | Messages are still stored, and events still reach clients of the same node. The node reconnects by itself. Events for other nodes are lost in the meantime, but their clients see the messages on the next fetch |
+| Saving a snapshot fails | The message is unaffected; the range is sealed on the next proof request or at the next boundary |
+| A response is lost and the client retries | The message ID is already in the log, so the node answers `409` instead of storing it twice |
+| The browser loses its connection | It reconnects and fetches what it missed |
+| The node receives `SIGTERM` | It finishes requests in progress for up to 15 seconds |
+
+## Catching up from a snapshot
+
+`GET /chats/{chatID}/sync` returns the latest snapshot and the entries after it.
+A client can check that the first of those entries continues from the snapshot's
+`last_entry_hash` without downloading older history. It then relies on the
+snapshot for everything before that point, so the web client does not use this
+shortcut: **Verify whole chat** walks the log from the first entry.
