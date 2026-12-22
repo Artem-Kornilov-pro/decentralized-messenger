@@ -1,48 +1,34 @@
 // @vitest-environment jsdom
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ChatVerifyBar } from './ChatVerifyBar'
-import { verifyChat } from '../api/client'
+import { verifyChat } from './verifyChat'
 
-vi.mock('../api/client', () => ({
-  verifyChat: vi.fn(),
-}))
+vi.mock('./verifyChat', () => ({ verifyChat: vi.fn() }))
 
-beforeEach(() => {
-  vi.mocked(verifyChat).mockReset()
-})
+async function check() {
+  render(<ChatVerifyBar chatId="demo" />)
+  await userEvent.click(screen.getByRole('button', { name: /verify whole chat/i }))
+}
 
 describe('ChatVerifyBar', () => {
-  it('shows a valid result with the entry count', async () => {
+  it('reports how many messages were checked', async () => {
     vi.mocked(verifyChat).mockResolvedValue({ valid: true, entries: 12 })
-    render(<ChatVerifyBar chatId="demo" />)
-
-    await userEvent.click(screen.getByRole('button', { name: /verify whole chat/i }))
-
-    expect(await screen.findByText(/valid — 12 messages/)).toBeInTheDocument()
+    await check()
+    expect(await screen.findByText(/all 12 messages are authentic/)).toBeInTheDocument()
     expect(verifyChat).toHaveBeenCalledWith('demo')
   })
 
-  it('shows the failure reason when the chat is invalid', async () => {
-    vi.mocked(verifyChat).mockResolvedValue({
-      valid: false,
-      entries: 5,
-      reason: 'broken chain at seq 2',
-    })
-    render(<ChatVerifyBar chatId="demo" />)
-
-    await userEvent.click(screen.getByRole('button', { name: /verify whole chat/i }))
-
-    expect(await screen.findByText(/invalid — broken chain at seq 2/)).toBeInTheDocument()
+  it('names the message that broke the check', async () => {
+    vi.mocked(verifyChat).mockResolvedValue({ valid: false, sequence: 4, failure: 'chain' })
+    await check()
+    expect(await screen.findByRole('alert')).toHaveTextContent('message #4: breaks the hash chain')
   })
 
-  it('shows an error message when the request fails', async () => {
+  it('shows a request error', async () => {
     vi.mocked(verifyChat).mockRejectedValue(new Error('network down'))
-    render(<ChatVerifyBar chatId="demo" />)
-
-    await userEvent.click(screen.getByRole('button', { name: /verify whole chat/i }))
-
+    await check()
     expect(await screen.findByText('network down')).toBeInTheDocument()
   })
 })

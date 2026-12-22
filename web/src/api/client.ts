@@ -1,11 +1,9 @@
 import type { SignedMessageJSON } from '../crypto/signedMessage'
 import type {
   ApiError,
-  ChatVerifyResult,
   HistoryResponse,
   InclusionProof,
   LogEntry,
-  MessageVerification,
 } from './types'
 
 export class ApiRequestError extends Error {
@@ -14,6 +12,19 @@ export class ApiRequestError extends Error {
   constructor(status: number, message: string) {
     super(message)
     this.status = status
+  }
+}
+
+const MAX_ATTEMPTS = 4
+
+/** fetch that waits and retries when the node rate-limits this client. A 429 is
+ * returned before the request is processed, so repeating a POST is safe. */
+async function request(url: string, init?: RequestInit): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    const resp = await fetch(url, init)
+    if (resp.status !== 429 || attempt === MAX_ATTEMPTS) return resp
+    const seconds = Number(resp.headers.get('Retry-After')) || 1
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000 * attempt))
   }
 }
 
@@ -36,7 +47,7 @@ async function postSignedMessage(
   resource: 'messages' | 'photos' | 'videos',
   msg: SignedMessageJSON,
 ): Promise<LogEntry> {
-  const resp = await fetch(`/chats/${encodeURIComponent(chatId)}/${resource}`, {
+  const resp = await request(`/chats/${encodeURIComponent(chatId)}/${resource}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(msg),
@@ -59,39 +70,25 @@ export function sendVideo(chatId: string, msg: SignedMessageJSON): Promise<LogEn
   return postSignedMessage(chatId, 'videos', msg)
 }
 
-/** Pages forward through a chat's history from sequence `from`. */
-export async function fetchHistory(
-  chatId: string,
-  from: number,
-  limit = 50,
-): Promise<HistoryResponse> {
-  const params = new URLSearchParams({ from: String(from), limit: String(limit) })
-  const resp = await fetch(`/chats/${encodeURIComponent(chatId)}/messages?${params}`)
-  const page = await parseOrThrow<HistoryResponse>(resp)
-  // A brand-new chat has no entries; older servers may send `null` here
-  // instead of `[]` (Go's zero value for a nil slice).
-  return { ...page, messages: page.messages ?? [] }
-}
-
-/** Verifies a single message: schema, entry hash, signature, and chain link. */
-export async function verifyMessage(
-  chatId: string,
-  sequence: number,
-): Promise<MessageVerification> {
-  const resp = await fetch(
-    `/chats/${encodeURIComponent(chatId)}/messages/${sequence}/verify`,
+async function fetchPage(chatId: string, query: Record<string, number>): Promise<HistoryResponse> {
+  const params = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]))
+  return parseOrThrow<HistoryResponse>(
+    await request(`/chats/${encodeURIComponent(chatId)}/messages?${params}`),
   )
-  return parseOrThrow<MessageVerification>(resp)
 }
 
-/** Verifies the whole chat: hash chain, entry hashes, and every signature. */
-export async function verifyChat(chatId: string): Promise<ChatVerifyResult> {
-  const resp = await fetch(`/chats/${encodeURIComponent(chatId)}/verify`)
-  return parseOrThrow<ChatVerifyResult>(resp)
+/** Pages forward through a chat's history from sequence `from`. */
+export function fetchHistory(chatId: string, from: number, limit = 50): Promise<HistoryResponse> {
+  return fetchPage(chatId, { from, limit })
+}
+
+/** Fetches the last `count` messages of a chat. */
+export function fetchTail(chatId: string, count = 50): Promise<HistoryResponse> {
+  return fetchPage(chatId, { tail: count })
 }
 
 /** Fetches a Merkle inclusion proof for a message; 409 until its snapshot seals. */
 export async function fetchProof(chatId: string, sequence: number): Promise<InclusionProof> {
-  const resp = await fetch(`/chats/${encodeURIComponent(chatId)}/messages/${sequence}/proof`)
+  const resp = await request(`/chats/${encodeURIComponent(chatId)}/messages/${sequence}/proof`)
   return parseOrThrow<InclusionProof>(resp)
 }

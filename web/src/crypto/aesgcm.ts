@@ -1,4 +1,4 @@
-// AES-256-GCM encryption for photo/video attachments, mirroring
+// AES-256-GCM encryption for messages and attachments, mirroring
 // internal/crypto/encrypt.go. The server only ever stores ciphertext — it
 // never sees the content key, the same way it never sees a private key.
 const CONTENT_KEY_SIZE = 32

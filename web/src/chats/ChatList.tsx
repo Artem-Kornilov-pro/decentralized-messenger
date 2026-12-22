@@ -32,6 +32,8 @@ export function ChatList({ chatIds, activeChatId, onSelect, onJoin, onLeave }: P
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={t('chatList.joinPlaceholder')}
+          aria-label={t('chatList.joinPlaceholder')}
+          maxLength={60}
         />
         <button type="submit" disabled={draft.trim() === ''}>
           {t('chatList.join')}
@@ -52,6 +54,7 @@ export function ChatList({ chatIds, activeChatId, onSelect, onJoin, onLeave }: P
                 type="button"
                 className="chat-list-leave"
                 title={t('chatList.leaveTitle')}
+                aria-label={`${t('chatList.leaveTitle')}: ${chatId}`}
                 onClick={() => onLeave(chatId)}
               >
                 &times;

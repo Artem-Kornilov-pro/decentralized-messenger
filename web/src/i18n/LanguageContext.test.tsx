@@ -9,7 +9,7 @@ function Probe() {
     <div>
       <span data-testid="lang">{lang}</span>
       <span data-testid="join">{t('chatList.join')}</span>
-      <span data-testid="invalid">{t('verify.invalid', { reason: 'bad signature' })}</span>
+      <span data-testid="invalid">{t('chatVerify.invalid', { sequence: 4, reason: 'bad signature' })}</span>
       <button type="button" onClick={() => setLang('ru')}>
         switch
       </button>
@@ -33,7 +33,7 @@ describe('useTranslation', () => {
 
   it('substitutes interpolation variables into the template', () => {
     render(<Probe />)
-    expect(screen.getByTestId('invalid')).toHaveTextContent('invalid — bad signature')
+    expect(screen.getByTestId('invalid')).toHaveTextContent('message #4: bad signature')
   })
 
   it('re-renders with translated text when the language changes', async () => {

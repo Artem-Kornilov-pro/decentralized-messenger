@@ -100,6 +100,11 @@ func (m *Messenger) History(chatID string, from uint64, limit int) (chatlog.Page
 	return m.log.History(chatID, from, limit)
 }
 
+// Tail returns the last limit messages of a chat, in order.
+func (m *Messenger) Tail(chatID string, limit int) (chatlog.Page, error) {
+	return m.log.Tail(chatID, limit)
+}
+
 // Message returns a single message by its sequence number.
 func (m *Messenger) Message(chatID string, sequence uint64) (models.LogEntry, error) {
 	return m.log.Entry(chatID, sequence)

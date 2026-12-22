@@ -26,11 +26,13 @@ vi.mock('./ChatVerifyBar', () => ({
 
 const identity: Identity = {
   senderId: 'alice',
-  publicKey: new Uint8Array(),
+  publicKey: new Uint8Array(32).fill(1),
   secretKey: new Uint8Array(),
 }
 
-function entry(senderId: string, text: string, sequence = 0): LogEntry {
+const ownKey = btoa(String.fromCharCode(...identity.publicKey))
+
+function entry(senderId: string, text: string, sequence = 0, publicKey = ownKey): LogEntry {
   return {
     sequence,
     message: {
@@ -42,7 +44,7 @@ function entry(senderId: string, text: string, sequence = 0): LogEntry {
       content_type: 'text/plain',
       encrypted: false,
       timestamp: '2026-01-01T00:00:00Z',
-      public_key: 'cHVi',
+      public_key: publicKey,
       signature: 'c2ln',
     },
     prev_hash: '',
@@ -53,11 +55,13 @@ function entry(senderId: string, text: string, sequence = 0): LogEntry {
 function mockUseChat(overrides: Partial<ReturnType<typeof useChat>> = {}) {
   vi.mocked(useChat).mockReturnValue({
     messages: [],
-    caughtUp: true,
+    loaded: true,
+    connection: 'live',
     error: null,
-    loadMore: vi.fn(),
-    send: vi.fn().mockResolvedValue(undefined),
-    sendAttachment: vi.fn().mockResolvedValue(undefined),
+    hasEarlier: false,
+    loadEarlier: vi.fn(),
+    send: vi.fn().mockResolvedValue(true),
+    sendAttachment: vi.fn().mockResolvedValue(true),
     ...overrides,
   })
 }
@@ -78,22 +82,30 @@ beforeEach(() => {
 })
 
 describe('ChatView', () => {
-  it('shows a loading status and a Load more button before catching up', () => {
-    const loadMore = vi.fn()
-    mockUseChat({ caughtUp: false, loadMore })
-    render(<ChatView chatId="c1" identity={identity} />)
+  it('shows whether the chat is loading, live or reconnecting', () => {
+    mockUseChat({ loaded: false, connection: 'connecting' })
+    const { rerender } = render(<ChatView chatId="c1" identity={identity} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/loading history/i)
 
-    expect(screen.getByText(/loading history/i)).toBeInTheDocument()
-    screen.getByRole('button', { name: /load more/i }).click()
-    expect(loadMore).toHaveBeenCalledTimes(1)
+    mockUseChat()
+    rerender(<ChatView chatId="c1" identity={identity} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Live')
+
+    mockUseChat({ connection: 'reconnecting' })
+    rerender(<ChatView chatId="c1" identity={identity} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/reconnecting/i)
   })
 
-  it('shows a live status and no Load more button once caught up', () => {
-    mockUseChat({ caughtUp: true })
-    render(<ChatView chatId="c1" identity={identity} />)
+  it('offers earlier messages only when there are some', async () => {
+    const loadEarlier = vi.fn()
+    mockUseChat({ messages: [entry('alice', 'hi', 9)], hasEarlier: true, loadEarlier })
+    const { rerender } = render(<ChatView chatId="c1" identity={identity} />)
+    await userEvent.click(screen.getByRole('button', { name: /load earlier/i }))
+    expect(loadEarlier).toHaveBeenCalledTimes(1)
 
-    expect(screen.getByText('Live')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /load more/i })).not.toBeInTheDocument()
+    mockUseChat({ messages: [entry('alice', 'hi', 0)] })
+    rerender(<ChatView chatId="c1" identity={identity} />)
+    expect(screen.queryByRole('button', { name: /load earlier/i })).not.toBeInTheDocument()
   })
 
   it('renders an error message when present', () => {
@@ -103,29 +115,37 @@ describe('ChatView', () => {
     expect(screen.getByText(/boom/)).toBeInTheDocument()
   })
 
-  it('renders messages with the decoded text and marks the viewer’s own as "mine"', () => {
+  it('recognises own messages by key, not by name', async () => {
     mockUseChat({
-      messages: [entry('alice', 'hi there', 0), entry('bob', 'hello', 1)],
+      messages: [entry('alice', 'really me', 0), entry('alice', 'impostor', 1, 'b3RoZXIta2V5')],
     })
     render(<ChatView chatId="c1" identity={identity} />)
 
-    expect(screen.getByText('hi there')).toBeInTheDocument()
-    expect(screen.getByText('hello')).toBeInTheDocument()
-    expect(screen.getByText('hi there').closest('li')).toHaveClass('mine')
-    expect(screen.getByText('hello').closest('li')).not.toHaveClass('mine')
+    expect((await screen.findByText('really me')).closest('li')).toHaveClass('mine')
+    expect((await screen.findByText('impostor')).closest('li')).not.toHaveClass('mine')
+    expect(screen.getByText('0101-0101-0101')).toBeInTheDocument()
   })
 
-  it('shows a placeholder instead of throwing on unreadable content', () => {
+  it('shows a placeholder instead of throwing on unreadable content', async () => {
     const bad = entry('alice', 'irrelevant', 0)
     bad.message.content = 'not-valid-base64!!'
     mockUseChat({ messages: [bad] })
 
     render(<ChatView chatId="c1" identity={identity} />)
-    expect(screen.getByText('(unreadable)')).toBeInTheDocument()
+    expect(await screen.findByText('(unreadable)')).toBeInTheDocument()
+  })
+
+  it('keeps the draft when sending fails', async () => {
+    mockUseChat({ send: vi.fn().mockResolvedValue(false) })
+    render(<ChatView chatId="c1" identity={identity} />)
+    const input = screen.getByPlaceholderText('Type a message')
+    await userEvent.type(input, 'important')
+    await userEvent.click(screen.getByRole('button', { name: /send/i }))
+    expect(input).toHaveValue('important')
   })
 
   it('sends the trimmed draft and clears the input on submit', async () => {
-    const send = vi.fn().mockResolvedValue(undefined)
+    const send = vi.fn().mockResolvedValue(true)
     mockUseChat({ send })
     render(<ChatView chatId="c1" identity={identity} />)
 
@@ -157,7 +177,7 @@ describe('ChatView', () => {
   })
 
   it('sends a selected file via sendAttachment when a content key is set', async () => {
-    const sendAttachment = vi.fn().mockResolvedValue(undefined)
+    const sendAttachment = vi.fn().mockResolvedValue(true)
     const contentKey = new Uint8Array(32).fill(1)
     mockUseChat({ sendAttachment })
     mockUseContentKey({ contentKey })
@@ -169,7 +189,7 @@ describe('ChatView', () => {
 
     await userEvent.upload(fileInput, file)
 
-    expect(sendAttachment).toHaveBeenCalledWith(file, contentKey)
+    expect(sendAttachment).toHaveBeenCalledWith(file)
   })
 
   it('renders media entries via MediaMessage instead of the decoded-text span', () => {

@@ -120,6 +120,35 @@ func TestHistoryPaginates(t *testing.T) {
 	}
 }
 
+func TestHistoryTail(t *testing.T) {
+	h := newTestServer()
+	for i := 0; i < 5; i++ {
+		sendText(t, h, "c1", "msg")
+	}
+	get := func(query string) (int, historyResponse) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chats/"+query, nil))
+		var page historyResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &page)
+		return rec.Code, page
+	}
+
+	if code, page := get("c1/messages?tail=2"); code != http.StatusOK || len(page.Messages) != 2 || page.Messages[0].Sequence != 3 {
+		t.Fatalf("want sequences 3 and 4, got %d: %+v", code, page)
+	}
+	if code, page := get("c1/messages?tail=50"); code != http.StatusOK || len(page.Messages) != 5 || page.NextFrom != nil {
+		t.Fatalf("want the whole chat, got %d: %d messages", code, len(page.Messages))
+	}
+	if code, page := get("empty/messages?tail=2"); code != http.StatusOK || page.Messages == nil || len(page.Messages) != 0 {
+		t.Fatalf("want an empty array, got %d: %+v", code, page)
+	}
+	for _, bad := range []string{"tail=0", "tail=x", "tail=2&from=1"} {
+		if code, _ := get("c1/messages?" + bad); code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d", bad, code)
+		}
+	}
+}
+
 func TestGetMessageBySequence(t *testing.T) {
 	h := newTestServer()
 	sent := sendText(t, h, "c1", "hello")

@@ -40,20 +40,6 @@ export interface ApiError {
   error: string
 }
 
-/** Mirrors chatlog.MessageVerification, from GET .../messages/{sequence}/verify. */
-export interface MessageVerification {
-  sequence: number
-  valid: boolean
-  reason?: string
-}
-
-/** Mirrors chatlog.VerifyResult, from GET /chats/{chatID}/verify. */
-export interface ChatVerifyResult {
-  valid: boolean
-  entries: number
-  reason?: string
-}
-
 /** Mirrors merkle.ProofNode: one sibling step of an inclusion proof. */
 export interface ProofNode {
   hash: string

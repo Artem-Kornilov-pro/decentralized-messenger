@@ -8,9 +8,9 @@ interface Props {
   onSetFromBase64: (b64: string) => void
 }
 
-/** Manages the chat's photo/video encryption key: shows the current key for
- * copying, accepts one pasted from another participant, or generates a new
- * one. The server never sees this key — share it out of band. */
+/** Manages the chat's encryption key: shows the current key for copying, accepts
+ * one pasted from another participant, or generates a new one. The server never
+ * sees this key — share it out of band. */
 export function ContentKeyPanel({ contentKey, onGenerate, onSetFromBase64 }: Props) {
   const [pasted, setPasted] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -25,19 +25,30 @@ export function ContentKeyPanel({ contentKey, onGenerate, onSetFromBase64 }: Pro
     setTimeout(() => setCopied(false), 2000)
   }
 
+  // Losing the only copy of a key makes everything encrypted with it unreadable.
+  const mayReplace = () => !contentKey || window.confirm(t('contentKey.confirmReplace'))
+
   const usePasted = () => {
     setError(null)
+    if (!mayReplace()) return
     try {
       onSetFromBase64(pasted)
       setPasted('')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+    } catch {
+      setError(t('contentKey.invalidKey'))
     }
   }
 
+  const generate = () => {
+    if (mayReplace()) onGenerate()
+  }
+
   return (
-    <div className="content-key-panel">
-      <h2 className="content-key-title">{t('contentKey.title')}</h2>
+    <details className="content-key-panel">
+      <summary>
+        {contentKey ? '🔒' : '🔓'} {t('contentKey.title')}:{' '}
+        {t(contentKey ? 'contentKey.active' : 'contentKey.inactive')}
+      </summary>
       <p className="hint">{t('contentKey.explain')}</p>
 
       {contentKey ? (
@@ -56,15 +67,20 @@ export function ContentKeyPanel({ contentKey, onGenerate, onSetFromBase64 }: Pro
           value={pasted}
           onChange={(e) => setPasted(e.target.value)}
           placeholder={t('contentKey.pastePlaceholder')}
+          aria-label={t('contentKey.pastePlaceholder')}
         />
         <button type="button" onClick={usePasted} disabled={pasted.trim() === ''}>
           {t('contentKey.use')}
         </button>
-        <button type="button" onClick={onGenerate}>
+        <button type="button" onClick={generate}>
           {t('contentKey.generate')}
         </button>
       </div>
-      {error && <p className="content-key-error">{error}</p>}
-    </div>
+      {error && (
+        <p className="content-key-error" role="alert">
+          {error}
+        </p>
+      )}
+    </details>
   )
 }

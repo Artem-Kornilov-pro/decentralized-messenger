@@ -1,13 +1,15 @@
-import { useRef, useState } from 'react'
-import { useChat } from './useChat'
-import { useContentKey } from './useContentKey'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { bytesToBase64 } from '../crypto/base64'
+import { fingerprint } from '../identity/fingerprint'
+import type { Identity } from '../identity/types'
+import { useTranslation } from '../i18n/LanguageContext'
+import { ChatVerifyBar } from './ChatVerifyBar'
 import { ContentKeyPanel } from './ContentKeyPanel'
 import { MediaMessage } from './MediaMessage'
 import { MessageVerify } from './MessageVerify'
-import { ChatVerifyBar } from './ChatVerifyBar'
-import { base64ToBytes } from '../crypto/base64'
-import type { Identity } from '../identity/types'
-import { useTranslation } from '../i18n/LanguageContext'
+import { TextMessage } from './TextMessage'
+import { useChat } from './useChat'
+import { useContentKey } from './useContentKey'
 
 interface Props {
   chatId: string
@@ -18,81 +20,156 @@ function isMedia(contentType: string): boolean {
   return contentType.startsWith('image/') || contentType.startsWith('video/')
 }
 
+// How close to the end of the list counts as "reading the newest messages".
+const STICK_TO_BOTTOM_PX = 80
+
 export function ChatView({ chatId, identity }: Props) {
-  const { messages, caughtUp, error, loadMore, send, sendAttachment } = useChat(chatId, identity)
   const { contentKey, generate, setFromBase64 } = useContentKey(chatId)
+  const { messages, loaded, connection, error, hasEarlier, loadEarlier, send, sendAttachment } =
+    useChat(chatId, identity, contentKey)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const { t } = useTranslation()
+  const composerRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const atBottomRef = useRef(true)
+  const { t, lang } = useTranslation()
+  const ownKey = bytesToBase64(identity.publicKey)
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const text = draft.trim()
-    if (!text) return
+  // Follow new messages, unless the user scrolled up to read older ones.
+  const followNewest = () => {
+    const list = listRef.current
+    if (list && atBottomRef.current) list.scrollTop = list.scrollHeight
+  }
+  const lastSequence = messages.at(-1)?.sequence
+  useLayoutEffect(followNewest, [lastSequence])
+
+  // The input is disabled while sending, which drops focus.
+  useEffect(() => {
+    if (!sending) composerRef.current?.focus()
+  }, [sending])
+
+  const track = async (action: Promise<boolean>) => {
     setSending(true)
     try {
-      await send(text)
-      setDraft('')
+      return await action
     } finally {
       setSending(false)
     }
   }
 
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const text = draft.trim()
+    if (!text || sending) return
+    atBottomRef.current = true
+    if (await track(send(text))) setDraft('')
+  }
+
   const attach = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file || !contentKey) return
-    await sendAttachment(file, contentKey)
+    if (!file) return
+    atBottomRef.current = true
+    await track(sendAttachment(file))
   }
 
+  const status = !loaded
+    ? t('chatView.statusLoading')
+    : connection === 'live'
+      ? t('chatView.statusLive')
+      : t('chatView.statusReconnecting')
+
   return (
-    <div className="chat-view">
+    <section className="chat-view">
+      <header className="chat-header">
+        <h2 className="chat-title">{chatId}</h2>
+        <span className={`chat-status ${loaded && connection === 'live' ? 'live' : ''}`} role="status">
+          {status}
+        </span>
+        <ChatVerifyBar chatId={chatId} />
+      </header>
+
       <ContentKeyPanel contentKey={contentKey} onGenerate={generate} onSetFromBase64={setFromBase64} />
-      <ChatVerifyBar chatId={chatId} />
 
-      <div className="chat-status">
-        {caughtUp ? t('chatView.statusLive') : t('chatView.statusLoading')}
-        {error && <span className="chat-error"> — {error}</span>}
-      </div>
-
-      {!caughtUp && (
-        <button type="button" onClick={() => void loadMore()}>
-          {t('chatView.loadMore')}
-        </button>
-      )}
-
-      <ul className="message-list">
-        {messages.map((entry) => (
-          <li key={entry.sequence} className={entry.message.sender_id === identity.senderId ? 'mine' : ''}>
-            <span className="sender">{entry.message.sender_id}</span>
-            {isMedia(entry.message.content_type) ? (
-              <MediaMessage entry={entry} contentKey={contentKey} />
-            ) : (
-              <span className="text">{decodeText(entry.message.content, t('chatView.unreadable'))}</span>
-            )}
-            <MessageVerify chatId={chatId} sequence={entry.sequence} />
+      <ul
+        className="message-list"
+        ref={listRef}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          atBottomRef.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < STICK_TO_BOTTOM_PX
+        }}
+        // Decrypted media changes the height of the list once it loads.
+        onLoadCapture={followNewest}
+        onLoadedMetadataCapture={followNewest}
+      >
+        {hasEarlier && (
+          <li className="load-earlier">
+            <button type="button" onClick={() => void loadEarlier()}>
+              {t('chatView.loadEarlier')}
+            </button>
           </li>
-        ))}
+        )}
+        {loaded && messages.length === 0 && <li className="no-messages">{t('chatView.empty')}</li>}
+        {messages.map((entry, i) => {
+          const { message } = entry
+          const previous = messages[i - 1]
+          const prevHash = previous?.sequence === entry.sequence - 1 ? previous.entry_hash : null
+          return (
+            <li key={entry.sequence} className={message.public_key === ownKey ? 'message mine' : 'message'}>
+              <span className="message-meta">
+                <span className="sender">{message.sender_id}</span>
+                <code className="fingerprint" title={message.public_key}>
+                  {fingerprint(message.public_key)}
+                </code>
+                <time dateTime={message.timestamp}>
+                  {new Date(message.timestamp).toLocaleString(lang, {
+                    dateStyle: 'short',
+                    timeStyle: 'short',
+                  })}
+                </time>
+                <span title={t(message.encrypted ? 'chatView.encrypted' : 'chatView.notEncrypted')}>
+                  {message.encrypted ? '🔒' : '🔓'}
+                </span>
+              </span>
+              {isMedia(message.content_type) ? (
+                <MediaMessage entry={entry} contentKey={contentKey} />
+              ) : (
+                <TextMessage entry={entry} contentKey={contentKey} />
+              )}
+              <MessageVerify chatId={chatId} entry={entry} prevHash={prevHash} />
+            </li>
+          )
+        })}
       </ul>
+
+      {error && (
+        <p className="chat-error" role="alert">
+          {error}
+        </p>
+      )}
 
       <form className="composer" onSubmit={submit}>
         <input
+          ref={composerRef}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={t('chatView.composerPlaceholder')}
+          aria-label={t('chatView.composerPlaceholder')}
+          disabled={sending}
           autoFocus
         />
-        <button type="submit" disabled={sending || draft.trim() === ''}>
-          {t('chatView.send')}
-        </button>
         <button
           type="button"
-          disabled={!contentKey}
+          disabled={!contentKey || sending}
           title={contentKey ? t('chatView.attachTitleReady') : t('chatView.attachTitleNoKey')}
           onClick={() => fileInputRef.current?.click()}
         >
           {t('chatView.attach')}
+        </button>
+        <button type="submit" className="primary" disabled={sending || draft.trim() === ''}>
+          {sending ? t('chatView.sending') : t('chatView.send')}
         </button>
         <input
           ref={fileInputRef}
@@ -102,14 +179,7 @@ export function ChatView({ chatId, identity }: Props) {
           hidden
         />
       </form>
-    </div>
+      {!contentKey && <p className="hint">{t('chatView.unencryptedHint')}</p>}
+    </section>
   )
-}
-
-function decodeText(base64Content: string, unreadableLabel: string): string {
-  try {
-    return new TextDecoder().decode(base64ToBytes(base64Content))
-  } catch {
-    return unreadableLabel
-  }
 }

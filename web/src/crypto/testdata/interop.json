@@ -1,0 +1,138 @@
+{
+  "entries": [
+    {
+      "sequence": 0,
+      "message": {
+        "schema_version": 1,
+        "message_id": "message-0",
+        "chat_id": "демо/chat",
+        "sender_id": "alice",
+        "content": "aGVsbG8=",
+        "content_type": "text/plain",
+        "encrypted": false,
+        "timestamp": "2026-01-02T03:04:05Z",
+        "public_key": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+        "signature": "e7P/EwHxqQ8leCKlk7BxLDI2Z5z5/+8XMACG2Wk1wb7zz6UfD/d24gck7W72Lr1bY8XAn/ViRviqrY1iNiSaCw=="
+      },
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "entry_hash": "97322c8c609659172c91f17047f482e81c6b135339f6e95873b20fae2a21111b"
+    },
+    {
+      "sequence": 1,
+      "message": {
+        "schema_version": 1,
+        "message_id": "message-1",
+        "chat_id": "демо/chat",
+        "sender_id": "Боб \u003cb\u003e\u0026\"\\\u2028",
+        "content": "0L/RgNC40LLQtdGCIPCfkYs=",
+        "content_type": "text/plain",
+        "encrypted": false,
+        "timestamp": "2026-01-02T03:04:05.12Z",
+        "public_key": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+        "signature": "n4bTV/6Fi2HK/DhzyKNmEXgZu4Zml4NlV6Y3Ve5ZaB3Z3ofqiuY4dnHdDkEm48fW1g2IfBCcpm9319swRaBaDw=="
+      },
+      "prev_hash": "97322c8c609659172c91f17047f482e81c6b135339f6e95873b20fae2a21111b",
+      "entry_hash": "8967180095e1876965b3faf0cb91dc3f3a4088e7ad0f463def5d371d50acd4cc"
+    },
+    {
+      "sequence": 2,
+      "message": {
+        "schema_version": 1,
+        "message_id": "message-2",
+        "chat_id": "демо/chat",
+        "sender_id": "alice",
+        "content": "AAEC/w==",
+        "content_type": "image/png",
+        "filename": "кот \u0026 \u003cпёс\u003e.png",
+        "encrypted": true,
+        "timestamp": "2026-01-02T03:04:05.24Z",
+        "public_key": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+        "signature": "TQKr1xa0tri+XgadM9Xtbfw4jLRwXuXd9cJbHybO+6HPQXnhURyZFoXMTqeQzm/9653ylYWSwCgaIAPFJ9jUCA=="
+      },
+      "prev_hash": "8967180095e1876965b3faf0cb91dc3f3a4088e7ad0f463def5d371d50acd4cc",
+      "entry_hash": "d684dfd05c9a2a78e40b21516c33389c8ac3ccecf5cbf5ecba0e9fd4ba13cead"
+    }
+  ],
+  "merkle": {
+    "leaves": [
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "0000000000000000000000000000000000000000000000000000000000000001",
+      "0000000000000000000000000000000000000000000000000000000000000002",
+      "0000000000000000000000000000000000000000000000000000000000000003",
+      "0000000000000000000000000000000000000000000000000000000000000004"
+    ],
+    "root": "6b22181f91e4e4c47fbefaf4a8893a5ce209078139bee1fe2a983fe192af48cf",
+    "proofs": [
+      [
+        {
+          "hash": "0000000000000000000000000000000000000000000000000000000000000001",
+          "is_left": false
+        },
+        {
+          "hash": "a03acf93d545bed4b3e87fa51d870be7104eba8f1b0e2ad707a1111611b8cdd4",
+          "is_left": false
+        },
+        {
+          "hash": "546b651e4b64a167b9c1be400df1c27afc924cbbbfa65a977c44685ffa0685cd",
+          "is_left": false
+        }
+      ],
+      [
+        {
+          "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "is_left": true
+        },
+        {
+          "hash": "a03acf93d545bed4b3e87fa51d870be7104eba8f1b0e2ad707a1111611b8cdd4",
+          "is_left": false
+        },
+        {
+          "hash": "546b651e4b64a167b9c1be400df1c27afc924cbbbfa65a977c44685ffa0685cd",
+          "is_left": false
+        }
+      ],
+      [
+        {
+          "hash": "0000000000000000000000000000000000000000000000000000000000000003",
+          "is_left": false
+        },
+        {
+          "hash": "a4493c085b5158b84118a1ebf80398f05d27f3575986931776865caf8038af81",
+          "is_left": true
+        },
+        {
+          "hash": "546b651e4b64a167b9c1be400df1c27afc924cbbbfa65a977c44685ffa0685cd",
+          "is_left": false
+        }
+      ],
+      [
+        {
+          "hash": "0000000000000000000000000000000000000000000000000000000000000002",
+          "is_left": true
+        },
+        {
+          "hash": "a4493c085b5158b84118a1ebf80398f05d27f3575986931776865caf8038af81",
+          "is_left": true
+        },
+        {
+          "hash": "546b651e4b64a167b9c1be400df1c27afc924cbbbfa65a977c44685ffa0685cd",
+          "is_left": false
+        }
+      ],
+      [
+        {
+          "hash": "0000000000000000000000000000000000000000000000000000000000000004",
+          "is_left": false
+        },
+        {
+          "hash": "da7a75bded3c717ddeb4fa27f6db6e886ac772d05aebf16448d8d11af2310a7b",
+          "is_left": false
+        },
+        {
+          "hash": "448f4d81eb9bcbb1db7ea9235cb3b55c330abc00973838b0a7f1ed0ba7ee400b",
+          "is_left": true
+        }
+      ]
+    ]
+  }
+}

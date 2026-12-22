@@ -1,47 +1,52 @@
-import { useState } from 'react'
-import { ApiRequestError, fetchProof, verifyMessage } from '../api/client'
+import { useEffect, useState } from 'react'
+import { ApiRequestError, fetchProof } from '../api/client'
+import type { LogEntry } from '../api/types'
+import { verifyEntry, verifyMerkleProof, type VerifyFailure } from '../crypto/verify'
 import { useTranslation } from '../i18n/LanguageContext'
 
 interface Props {
   chatId: string
-  sequence: number
+  entry: LogEntry
+  /** Hash of the entry before this one, or null if it is not loaded. */
+  prevHash: string | null
 }
 
-type VerifyStatus =
-  | { kind: 'idle' }
-  | { kind: 'checking' }
-  | { kind: 'done'; valid: boolean; reason?: string }
-  | { kind: 'error'; message: string }
+type VerifyStatus = { kind: 'checking' } | { kind: 'done'; failure: VerifyFailure | null }
 
 type ProofStatus =
-  | { kind: 'idle' }
-  | { kind: 'checking' }
-  | { kind: 'done'; merkleRoot: string; steps: number }
-  | { kind: 'not-sealed' }
+  | { kind: 'idle' | 'checking' | 'invalid' | 'not-sealed' }
+  | { kind: 'valid'; merkleRoot: string; steps: number }
   | { kind: 'error'; message: string }
 
-/** Per-message controls: verify signature/hash-chain in isolation, and fetch
- * its Merkle inclusion proof once the covering snapshot has sealed. */
-export function MessageVerify({ chatId, sequence }: Props) {
-  const [verify, setVerify] = useState<VerifyStatus>({ kind: 'idle' })
+/** Checks a message in the browser as soon as it is shown, and on request its
+ * Merkle inclusion proof once the covering snapshot has sealed. */
+export function MessageVerify({ chatId, entry, prevHash }: Props) {
+  const [verify, setVerify] = useState<VerifyStatus>({ kind: 'checking' })
   const [proof, setProof] = useState<ProofStatus>({ kind: 'idle' })
   const { t } = useTranslation()
 
-  const runVerify = async () => {
-    setVerify({ kind: 'checking' })
-    try {
-      const result = await verifyMessage(chatId, sequence)
-      setVerify({ kind: 'done', valid: result.valid, reason: result.reason })
-    } catch (err) {
-      setVerify({ kind: 'error', message: err instanceof Error ? err.message : String(err) })
+  useEffect(() => {
+    let cancelled = false
+    void verifyEntry(chatId, entry, prevHash).then((failure) => {
+      if (!cancelled) setVerify({ kind: 'done', failure })
+    })
+    return () => {
+      cancelled = true
     }
-  }
+  }, [chatId, entry, prevHash])
 
-  const runProof = async () => {
+  const checkProof = async () => {
     setProof({ kind: 'checking' })
     try {
-      const result = await fetchProof(chatId, sequence)
-      setProof({ kind: 'done', merkleRoot: result.merkle_root, steps: result.proof.length })
+      const result = await fetchProof(chatId, entry.sequence)
+      const valid =
+        result.entry_hash === entry.entry_hash &&
+        (await verifyMerkleProof(entry.entry_hash, result.proof, result.merkle_root))
+      setProof(
+        valid
+          ? { kind: 'valid', merkleRoot: result.merkle_root, steps: result.proof.length }
+          : { kind: 'invalid' },
+      )
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 409) {
         setProof({ kind: 'not-sealed' })
@@ -53,36 +58,33 @@ export function MessageVerify({ chatId, sequence }: Props) {
 
   return (
     <span className="message-verify">
-      <button
-        type="button"
-        onClick={() => void runVerify()}
-        disabled={verify.kind === 'checking'}
-        title={t('verify.verifyTitle')}
-      >
-        {t('verify.verify')}
-      </button>
-      {verify.kind === 'done' && (
-        <span className={verify.valid ? 'verify-valid' : 'verify-invalid'}>
-          {verify.valid
-            ? t('verify.valid')
-            : t('verify.invalid', { reason: verify.reason ?? t('verify.unknownReason') })}
-        </span>
-      )}
-      {verify.kind === 'error' && <span className="verify-invalid">{verify.message}</span>}
+      {verify.kind === 'checking' && <span>{t('verify.checking')}</span>}
+      {verify.kind === 'done' &&
+        (verify.failure === null ? (
+          <span className="verify-valid" title={t('verify.validTitle')}>
+            ✓ {t('verify.valid')}
+          </span>
+        ) : (
+          <strong className="verify-invalid" role="alert">
+            ✗ {t(`verify.failure.${verify.failure}`)}
+          </strong>
+        ))}
 
       <button
         type="button"
-        onClick={() => void runProof()}
+        className="link-button"
+        onClick={() => void checkProof()}
         disabled={proof.kind === 'checking'}
         title={t('verify.proofTitle')}
       >
         {t('verify.proof')}
       </button>
-      {proof.kind === 'done' && (
+      {proof.kind === 'valid' && (
         <span className="verify-valid">
           {t('verify.proofResult', { root: proof.merkleRoot.slice(0, 8), steps: proof.steps })}
         </span>
       )}
+      {proof.kind === 'invalid' && <span className="verify-invalid">{t('verify.proofInvalid')}</span>}
       {proof.kind === 'not-sealed' && <span>{t('verify.notSealed')}</span>}
       {proof.kind === 'error' && <span className="verify-invalid">{proof.message}</span>}
     </span>

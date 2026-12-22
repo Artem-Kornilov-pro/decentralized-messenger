@@ -45,7 +45,7 @@ describe('MediaMessage', () => {
   it('shows a placeholder and never decrypts when there is no content key', () => {
     render(<MediaMessage entry={entry('image/jpeg')} contentKey={null} />)
 
-    expect(screen.getByText(/set the encryption key above to view/i)).toBeInTheDocument()
+    expect(screen.getByText(/set the encryption key to view/i)).toBeInTheDocument()
     expect(decrypt).not.toHaveBeenCalled()
   })
 

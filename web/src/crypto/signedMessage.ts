@@ -1,6 +1,7 @@
 // Reproduces internal/models/message.go's SignedMessage and SigningPayload
 // byte-for-byte. The signature covers exactly these bytes, so any mismatch
 // here makes every message the frontend sends fail verification.
+import type { SignedMessage } from '../api/types'
 import { bytesToBase64, utf8ToBytes } from './base64'
 import { formatTimestamp } from './timestamp'
 
@@ -96,21 +97,27 @@ function canonicalJSON(fields: Record<string, string>): string {
   return goEscape(`{${parts.join(',')}}`)
 }
 
+/** Reproduces SignedMessage.SigningPayload() for a message in wire format. */
+export function wireSigningPayload(m: Omit<SignedMessage, 'signature'>): Uint8Array {
+  return utf8ToBytes(
+    canonicalJSON({
+      schema_version: String(m.schema_version),
+      message_id: m.message_id,
+      chat_id: m.chat_id,
+      sender_id: m.sender_id,
+      content: m.content,
+      content_type: m.content_type,
+      filename: m.filename ?? '',
+      encrypted: m.encrypted ? 'true' : 'false',
+      timestamp: m.timestamp,
+      public_key: m.public_key,
+    }),
+  )
+}
+
 /** Reproduces SignedMessage.SigningPayload(). */
 export function signingPayload(m: UnsignedMessage): Uint8Array {
-  const fields: Record<string, string> = {
-    schema_version: String(m.schemaVersion),
-    message_id: m.messageId,
-    chat_id: m.chatId,
-    sender_id: m.senderId,
-    content: bytesToBase64(m.content),
-    content_type: m.contentType,
-    filename: m.filename,
-    encrypted: m.encrypted ? 'true' : 'false',
-    timestamp: m.timestamp,
-    public_key: bytesToBase64(m.publicKey),
-  }
-  return utf8ToBytes(canonicalJSON(fields))
+  return wireSigningPayload(toWireFormat(m, new Uint8Array()))
 }
 
 /** Builds the JSON body to POST, given a message and its signature. */

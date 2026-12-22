@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { ChatView } from './chat/ChatView'
 import { ChatList } from './chats/ChatList'
 import { useChatList } from './chats/useChatList'
+import { bytesToBase64 } from './crypto/base64'
+import { fingerprint } from './identity/fingerprint'
 import { IdentityGate } from './identity/IdentityGate'
 import { useIdentity } from './identity/useIdentity'
 import { LanguageSwitcher } from './i18n/LanguageSwitcher'
@@ -35,13 +37,24 @@ function App() {
     if (activeChatId === chatId) setActiveChatId(null)
   }
 
+  const publicKey = bytesToBase64(identity.publicKey)
+
+  const confirmReset = () => {
+    if (window.confirm(t('app.confirmReset'))) resetIdentity()
+  }
+
   return (
     <div className="app">
       <header className="topbar">
-        <span className="identity-badge">{identity.senderId}</span>
+        <span className="identity-badge">
+          {identity.senderId}{' '}
+          <code className="fingerprint" title={t('app.yourKey')}>
+            {fingerprint(publicKey)}
+          </code>
+        </span>
         <span className="topbar-actions">
           <LanguageSwitcher />
-          <button type="button" onClick={resetIdentity}>
+          <button type="button" onClick={confirmReset}>
             {t('app.resetIdentity')}
           </button>
         </span>
@@ -58,7 +71,7 @@ function App() {
         {activeChatId ? (
           <ChatView key={activeChatId} chatId={activeChatId} identity={identity} />
         ) : (
-          <p className="chat-list-empty">{t('chatList.selectPrompt')}</p>
+          <p className="select-prompt">{t('chatList.selectPrompt')}</p>
         )}
       </div>
     </div>
