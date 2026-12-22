@@ -31,11 +31,11 @@ import (
 )
 
 // Server tuning. These are conservative defaults that defend against slow
-// clients (e.g. slowloris) while leaving room for 10 MiB photo uploads.
+// clients (e.g. slowloris) while leaving room for 50 MiB video uploads on slow links.
 const (
 	readHeaderTimeout = 5 * time.Second
-	readTimeout       = 30 * time.Second
-	writeTimeout      = 30 * time.Second
+	readTimeout       = 2 * time.Minute
+	writeTimeout      = 2 * time.Minute
 	idleTimeout       = 120 * time.Second
 	shutdownTimeout   = 15 * time.Second
 	// maxRequestBytes caps a request body. A 50 MiB video (the largest
@@ -66,7 +66,9 @@ func main() {
 		return
 	}
 
-	lg := chatlog.New(buildStorage(), chatlog.WithCache(buildCache()), chatlog.WithBroker(buildBroker()))
+	store := buildStorage()
+	defer store.Close()
+	lg := chatlog.New(store, chatlog.WithCache(buildCache()), chatlog.WithBroker(buildBroker()))
 	svc := service.New(lg)
 
 	if *demo {
@@ -270,7 +272,7 @@ func runDemo(svc *service.Messenger) error {
 		msg := models.NewMessage(chatID, "alice", pub, []byte(fmt.Sprintf("message %d", i)), models.ContentTypeText, "", false)
 		msg = crypto.SignMessage(msg, priv)
 
-		entry, err := svc.Submit(msg, 0)
+		entry, err := svc.SubmitText(msg)
 		if err != nil {
 			return err
 		}

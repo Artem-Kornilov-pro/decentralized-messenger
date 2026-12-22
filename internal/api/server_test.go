@@ -3,8 +3,10 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,8 +335,8 @@ func TestSendPhotoRejectsOversize(t *testing.T) {
 	big := make([]byte, service.MaxPhotoBytes+1)
 
 	_, status := sendAttachment(t, h, "/chats/c1/photos", "c1", "image/png", "", big)
-	if status != http.StatusUnprocessableEntity {
-		t.Fatalf("want 422 for oversize photo, got %d", status)
+	if status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413 for oversize photo, got %d", status)
 	}
 }
 
@@ -356,8 +358,8 @@ func TestSendVideoRejectsOversize(t *testing.T) {
 	big := make([]byte, service.MaxVideoBytes+1)
 
 	_, status := sendAttachment(t, h, "/chats/c1/videos", "c1", "video/mp4", "", big)
-	if status != http.StatusUnprocessableEntity {
-		t.Fatalf("want 422 for oversize video, got %d", status)
+	if status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413 for oversize video, got %d", status)
 	}
 }
 
@@ -492,5 +494,42 @@ func TestHealthzExemptFromRateLimit(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("healthz request %d: want 200, got %d", i, rec.Code)
 		}
+	}
+}
+
+func TestSendRejectsReplay(t *testing.T) {
+	h := newTestServer()
+	priv, pub, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := crypto.SignMessage(models.NewMessage("c1", "alice", pub, []byte("hi"), models.ContentTypeText, "", false), priv)
+	postMessage(t, h, "/chats/c1/messages", msg, http.StatusCreated)
+	postMessage(t, h, "/chats/c1/messages", msg, http.StatusConflict)
+}
+
+func TestOversizeBodyIs413(t *testing.T) {
+	h := http.MaxBytesHandler(newTestServer(), 100)
+	body := `{"sender_id":"` + strings.Repeat("x", 200) + `"}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/chats/c1/messages", strings.NewReader(body)))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413, got %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// brokenStorage fails every read of the log.
+type brokenStorage struct{ storage.Storage }
+
+func (brokenStorage) ScanEntries(string, uint64, func(models.LogEntry) bool) error {
+	return errors.New("dial tcp 10.0.0.7:9042: connection refused")
+}
+
+func TestStorageFailureIs500WithoutDetails(t *testing.T) {
+	svc := service.New(chatlog.New(brokenStorage{storage.NewInMemoryStorage()}))
+	rec := httptest.NewRecorder()
+	NewServer(svc).Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chats/c1/messages", nil))
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "10.0.0.7") {
+		t.Fatalf("want an opaque 500, got %d: %s", rec.Code, rec.Body)
 	}
 }

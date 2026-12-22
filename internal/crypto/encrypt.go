@@ -11,6 +11,10 @@ import (
 // ContentKeySize is the required length of a symmetric content key (AES-256).
 const ContentKeySize = 32
 
+// Overhead is how many bytes Encrypt adds to the plaintext: a 12-byte nonce and
+// a 16-byte GCM tag.
+const Overhead = 12 + 16
+
 // ErrInvalidKey is returned when a content key is not ContentKeySize bytes.
 var ErrInvalidKey = errors.New("crypto: content key must be 32 bytes")
 

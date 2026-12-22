@@ -2,13 +2,16 @@ package cache
 
 import (
 	"context"
+	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/models"
 )
 
-// Redis is a Cache backed by Redis. It stores the latest Merkle root per chat
-// and registered public keys per user.
+// Redis is a Cache backed by Redis.
 type Redis struct {
 	client *redis.Client
 	ttl    time.Duration
@@ -37,34 +40,30 @@ func (r *Redis) ctx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 2*time.Second)
 }
 
-func (r *Redis) SetMerkleRoot(chatID, root string) {
-	ctx, cancel := r.ctx()
-	defer cancel()
-	r.client.Set(ctx, "merkle_root:"+chatID, root, r.ttl)
+func snapshotRedisKey(chatID string, index uint64) string {
+	return "snapshot:" + chatID + ":" + strconv.FormatUint(index, 10)
 }
 
-func (r *Redis) GetMerkleRoot(chatID string) (string, bool) {
-	ctx, cancel := r.ctx()
-	defer cancel()
-	root, err := r.client.Get(ctx, "merkle_root:"+chatID).Result()
+func (r *Redis) SetSnapshot(snap models.MerkleSnapshot) {
+	body, err := json.Marshal(snap)
 	if err != nil {
-		return "", false
+		return
 	}
-	return root, true
-}
-
-func (r *Redis) SetPublicKey(userID string, publicKey []byte) {
 	ctx, cancel := r.ctx()
 	defer cancel()
-	r.client.Set(ctx, "pubkey:"+userID, publicKey, r.ttl)
+	r.client.Set(ctx, snapshotRedisKey(snap.ChatID, snap.SnapshotIndex), body, r.ttl)
 }
 
-func (r *Redis) GetPublicKey(userID string) ([]byte, bool) {
+func (r *Redis) Snapshot(chatID string, index uint64) (models.MerkleSnapshot, bool) {
 	ctx, cancel := r.ctx()
 	defer cancel()
-	key, err := r.client.Get(ctx, "pubkey:"+userID).Bytes()
+	body, err := r.client.Get(ctx, snapshotRedisKey(chatID, index)).Bytes()
 	if err != nil {
-		return nil, false
+		return models.MerkleSnapshot{}, false
 	}
-	return key, true
+	var snap models.MerkleSnapshot
+	if err := json.Unmarshal(body, &snap); err != nil {
+		return models.MerkleSnapshot{}, false
+	}
+	return snap, true
 }

@@ -28,6 +28,13 @@ demo: ## Run the in-process demonstration
 test: ## Run tests with the race detector
 	go test -race -count=1 $(PKG)
 
+.PHONY: test-integration
+test-integration: ## Run tests against the ScyllaDB, Redis and RabbitMQ of the compose stack
+	docker compose up -d --wait scylladb redis rabbitmq
+	SCYLLA_TEST_HOSTS=127.0.0.1 REDIS_TEST_ADDR=127.0.0.1:6379 \
+	RABBITMQ_TEST_URL=amqp://messenger:messenger@127.0.0.1:5672/ \
+		go test -count=1 $(PKG)
+
 .PHONY: vet
 vet: ## Run go vet
 	go vet $(PKG)

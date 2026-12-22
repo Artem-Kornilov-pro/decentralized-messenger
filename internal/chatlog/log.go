@@ -6,6 +6,7 @@ package chatlog
 import (
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -24,6 +25,19 @@ var ErrInvalidSignature = errors.New("chatlog: invalid message signature")
 // node does not understand, so it cannot validate the canonical signing format.
 var ErrUnsupportedVersion = errors.New("chatlog: unsupported message schema version")
 
+// ErrDuplicateMessage is returned when the chat already contains the message.
+// Without this check anyone could replay a signed message they have seen.
+var ErrDuplicateMessage = errors.New("chatlog: message is already in the log")
+
+const (
+	// maxAppendAttempts bounds retries when other nodes append to the same chat
+	// concurrently and win the race for a sequence number.
+	maxAppendAttempts = 10
+	// maxPageBytes bounds the content returned in one History or Sync page, so
+	// a page of videos does not turn into a multi-gigabyte response.
+	maxPageBytes = 32 << 20
+)
+
 // supportedVersion reports whether this node can validate the given message
 // schema version. Extend this when adding backward-compatible format versions.
 func supportedVersion(v int) bool {
@@ -32,7 +46,7 @@ func supportedVersion(v int) bool {
 
 // Log appends signed messages to per-chat append-only logs backed by a
 // storage.Storage, maintaining the hash chain and Merkle snapshots. It caches
-// the latest Merkle root and publishes log events to a broker.
+// sealed snapshots and publishes log events to a broker.
 type Log struct {
 	store  storage.Storage
 	cache  cache.Cache
@@ -43,7 +57,7 @@ type Log struct {
 // Option configures a Log.
 type Option func(*Log)
 
-// WithCache wires a cache for Merkle roots and public keys.
+// WithCache wires a cache for sealed snapshots.
 func WithCache(c cache.Cache) Option { return func(l *Log) { l.cache = c } }
 
 // WithBroker wires a broker for log-event propagation.
@@ -65,11 +79,14 @@ func (l *Log) chatLock(chatID string) *sync.Mutex {
 }
 
 // Append verifies the message, appends it to its chat's log with a chained
-// hash, and creates a Merkle snapshot when the window fills. It returns the
+// hash, and seals a Merkle snapshot when the window fills. It returns the
 // stored entry.
 func (l *Log) Append(msg models.SignedMessage) (models.LogEntry, error) {
 	if !supportedVersion(msg.SchemaVersion) {
 		return models.LogEntry{}, ErrUnsupportedVersion
+	}
+	if err := msg.Validate(); err != nil {
+		return models.LogEntry{}, err
 	}
 	if !crypto.VerifyMessage(msg) {
 		return models.LogEntry{}, ErrInvalidSignature
@@ -79,23 +96,12 @@ func (l *Log) Append(msg models.SignedMessage) (models.LogEntry, error) {
 	lock.Lock()
 	defer lock.Unlock()
 
-	prevHash := models.GenesisHash
-	var nextSeq uint64
-	if last, err := l.store.LastEntry(msg.ChatID); err == nil {
-		prevHash = last.EntryHash
-		nextSeq = last.Sequence + 1
-	} else if !errors.Is(err, storage.ErrNotFound) {
-		return models.LogEntry{}, fmt.Errorf("read tip: %w", err)
+	entry, err := l.appendToTip(msg)
+	if err != nil {
+		return models.LogEntry{}, err
 	}
 
-	entry := models.LogEntry{Sequence: nextSeq, Message: msg, PrevHash: prevHash}
-	entry.EntryHash = entry.ComputeHash()
-
-	if err := l.store.AppendEntry(msg.ChatID, entry); err != nil {
-		return models.LogEntry{}, fmt.Errorf("append: %w", err)
-	}
-
-	_ = l.broker.Publish(broker.Event{
+	l.publish(broker.Event{
 		Kind:      broker.EntryAppended,
 		ChatID:    msg.ChatID,
 		Sequence:  entry.Sequence,
@@ -103,55 +109,105 @@ func (l *Log) Append(msg models.SignedMessage) (models.LogEntry, error) {
 	})
 
 	if (entry.Sequence+1)%models.SnapshotInterval == 0 {
-		if err := l.snapshot(msg.ChatID, entry); err != nil {
-			return models.LogEntry{}, fmt.Errorf("snapshot: %w", err)
+		// The message is already stored, so a failure here must not be reported
+		// as a failed append. ProveInclusion seals missed snapshots on demand.
+		if err := l.sealSnapshots(msg.ChatID, entry.Sequence); err != nil {
+			log.Printf("chatlog: seal snapshot for chat %q: %v", msg.ChatID, err)
 		}
 	}
 	return entry, nil
 }
 
-// snapshot builds a Merkle root over every entry since the previous snapshot
-// and persists it. Caller must hold the chat lock.
-func (l *Log) snapshot(chatID string, tip models.LogEntry) error {
-	var from uint64
+// appendToTip chains msg to the current tip. The chat lock only covers this
+// process; when another node takes the sequence first, it retries on the new
+// tip.
+func (l *Log) appendToTip(msg models.SignedMessage) (models.LogEntry, error) {
+	for attempt := 1; ; attempt++ {
+		// Checked on every attempt: the entry that won the race may be this
+		// very message, submitted through another node.
+		if exists, err := l.store.HasMessage(msg.ChatID, msg.MessageID); err != nil {
+			return models.LogEntry{}, fmt.Errorf("look up message: %w", err)
+		} else if exists {
+			return models.LogEntry{}, ErrDuplicateMessage
+		}
+
+		entry := models.LogEntry{Message: msg, PrevHash: models.GenesisHash}
+		tip, err := l.store.Tip(msg.ChatID)
+		if err == nil {
+			entry.Sequence = tip.Sequence + 1
+			entry.PrevHash = tip.EntryHash
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return models.LogEntry{}, fmt.Errorf("read tip: %w", err)
+		}
+		entry.EntryHash = entry.ComputeHash()
+
+		err = l.store.AppendEntry(msg.ChatID, entry)
+		if err == nil {
+			return entry, nil
+		}
+		if !errors.Is(err, storage.ErrSequenceConflict) || attempt == maxAppendAttempts {
+			return models.LogEntry{}, fmt.Errorf("append: %w", err)
+		}
+	}
+}
+
+// publish notifies subscribers on a best-effort basis: they always re-read the
+// log itself, so a lost event delays an update but never loses a message.
+func (l *Log) publish(evt broker.Event) {
+	if err := l.broker.Publish(evt); err != nil {
+		log.Printf("chatlog: publish %s for chat %q: %v", evt.Kind, evt.ChatID, err)
+	}
+}
+
+// sealSnapshots builds a snapshot for every complete window of
+// models.SnapshotInterval entries up to tip that does not have one yet. Caller
+// must hold the chat lock.
+func (l *Log) sealSnapshots(chatID string, tip uint64) error {
 	var index uint64
 	if prev, err := l.store.LatestSnapshot(chatID); err == nil {
-		from = prev.ToSequence + 1
 		index = prev.SnapshotIndex + 1
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return err
 	}
 
-	window, err := l.store.EntriesSince(chatID, from)
-	if err != nil {
-		return err
+	for ; (index+1)*models.SnapshotInterval <= tip+1; index++ {
+		from := index * models.SnapshotInterval
+		to := from + models.SnapshotInterval - 1
+		leaves, err := l.windowHashes(chatID, from, to)
+		if err != nil {
+			return err
+		}
+		snap := models.MerkleSnapshot{
+			ChatID:        chatID,
+			SnapshotIndex: index,
+			FromSequence:  from,
+			ToSequence:    to,
+			MerkleRoot:    merkle.Root(leaves),
+			LastEntryHash: leaves[len(leaves)-1],
+			CreatedAt:     time.Now().UTC().Truncate(time.Millisecond),
+		}
+		if err := l.store.SaveSnapshot(snap); err != nil {
+			return err
+		}
+		l.publish(broker.Event{
+			Kind:      broker.SnapshotCreated,
+			ChatID:    chatID,
+			Sequence:  to,
+			EntryHash: snap.LastEntryHash,
+		})
 	}
-	leaves := make([]string, len(window))
-	for i, e := range window {
-		leaves[i] = e.EntryHash
-	}
-
-	root := merkle.Root(leaves)
-	if err := l.store.SaveSnapshot(models.MerkleSnapshot{
-		ChatID:        chatID,
-		SnapshotIndex: index,
-		FromSequence:  from,
-		ToSequence:    tip.Sequence,
-		MerkleRoot:    root,
-		LastEntryHash: tip.EntryHash,
-		CreatedAt:     time.Now().UTC(),
-	}); err != nil {
-		return err
-	}
-
-	l.cache.SetMerkleRoot(chatID, root)
-	_ = l.broker.Publish(broker.Event{
-		Kind:      broker.SnapshotCreated,
-		ChatID:    chatID,
-		Sequence:  tip.Sequence,
-		EntryHash: tip.EntryHash,
-	})
 	return nil
+}
+
+func (l *Log) windowHashes(chatID string, from, to uint64) ([]string, error) {
+	hashes, err := l.store.EntryHashes(chatID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	if want := to - from + 1; uint64(len(hashes)) != want {
+		return nil, fmt.Errorf("snapshot window incomplete: have %d of %d", len(hashes), want)
+	}
+	return hashes, nil
 }
 
 // Subscribe returns a channel of log events (new entries, sealed snapshots)
@@ -182,28 +238,18 @@ type InclusionProof struct {
 // sequence against the snapshot whose window contains it. It returns
 // ErrNotSnapshotted if that snapshot has not been sealed yet.
 func (l *Log) ProveInclusion(chatID string, sequence uint64) (InclusionProof, error) {
-	snapIndex := sequence / models.SnapshotInterval
-	snap, err := l.store.SnapshotAt(chatID, snapIndex)
-	if errors.Is(err, storage.ErrNotFound) {
-		return InclusionProof{}, ErrNotSnapshotted
-	}
+	snap, err := l.sealedSnapshot(chatID, sequence/models.SnapshotInterval)
 	if err != nil {
 		return InclusionProof{}, err
 	}
+	if sequence < snap.FromSequence || sequence > snap.ToSequence {
+		return InclusionProof{}, fmt.Errorf("snapshot %d does not cover sequence %d", snap.SnapshotIndex, sequence)
+	}
 
-	window, err := l.store.EntriesSince(chatID, snap.FromSequence)
+	leaves, err := l.windowHashes(chatID, snap.FromSequence, snap.ToSequence)
 	if err != nil {
 		return InclusionProof{}, err
 	}
-	size := int(snap.ToSequence - snap.FromSequence + 1)
-	if len(window) < size {
-		return InclusionProof{}, fmt.Errorf("snapshot window incomplete: have %d of %d", len(window), size)
-	}
-	leaves := make([]string, size)
-	for i := 0; i < size; i++ {
-		leaves[i] = window[i].EntryHash
-	}
-
 	localIdx := int(sequence - snap.FromSequence)
 	proof, root := merkle.Proof(leaves, localIdx)
 	if root != snap.MerkleRoot {
@@ -213,23 +259,69 @@ func (l *Log) ProveInclusion(chatID string, sequence uint64) (InclusionProof, er
 		ChatID:        chatID,
 		Sequence:      sequence,
 		EntryHash:     leaves[localIdx],
-		SnapshotIndex: snapIndex,
+		SnapshotIndex: snap.SnapshotIndex,
 		MerkleRoot:    snap.MerkleRoot,
 		Proof:         proof,
 	}, nil
 }
 
-// History returns up to limit entries starting at sequence from, in order. A
-// limit <= 0 returns all entries from from onward.
-func (l *Log) History(chatID string, from uint64, limit int) ([]models.LogEntry, error) {
-	entries, err := l.store.EntriesSince(chatID, from)
+// sealedSnapshot returns the snapshot with the given index, sealing it first if
+// its window is complete but an earlier attempt failed. It returns
+// ErrNotSnapshotted while the window is still filling up.
+func (l *Log) sealedSnapshot(chatID string, index uint64) (models.MerkleSnapshot, error) {
+	if snap, ok := l.cache.Snapshot(chatID, index); ok {
+		return snap, nil
+	}
+
+	snap, err := l.store.SnapshotAt(chatID, index)
+	if errors.Is(err, storage.ErrNotFound) {
+		tip, tipErr := l.store.Tip(chatID)
+		if errors.Is(tipErr, storage.ErrNotFound) || (tipErr == nil && (tip.Sequence+1)/models.SnapshotInterval <= index) {
+			return models.MerkleSnapshot{}, ErrNotSnapshotted
+		}
+		if tipErr != nil {
+			return models.MerkleSnapshot{}, tipErr
+		}
+
+		lock := l.chatLock(chatID)
+		lock.Lock()
+		sealErr := l.sealSnapshots(chatID, tip.Sequence)
+		lock.Unlock()
+		if sealErr != nil {
+			return models.MerkleSnapshot{}, sealErr
+		}
+		snap, err = l.store.SnapshotAt(chatID, index)
+	}
 	if err != nil {
-		return nil, err
+		return models.MerkleSnapshot{}, err
 	}
-	if limit > 0 && len(entries) > limit {
-		entries = entries[:limit]
-	}
-	return entries, nil
+	l.cache.SetSnapshot(snap)
+	return snap, nil
+}
+
+// Page is a run of consecutive entries. NextFrom is the sequence to continue
+// from, or nil when the end of the log was reached.
+type Page struct {
+	Entries  []models.LogEntry
+	NextFrom *uint64
+}
+
+// History returns up to limit entries starting at sequence from, in order. A
+// page also ends early once its content exceeds maxPageBytes.
+func (l *Log) History(chatID string, from uint64, limit int) (Page, error) {
+	page := Page{Entries: []models.LogEntry{}}
+	size := 0
+	err := l.store.ScanEntries(chatID, from, func(e models.LogEntry) bool {
+		page.Entries = append(page.Entries, e)
+		size += len(e.Message.Content)
+		if len(page.Entries) < limit && size < maxPageBytes {
+			return true
+		}
+		next := e.Sequence + 1
+		page.NextFrom = &next
+		return false
+	})
+	return page, err
 }
 
 // Entry returns a single log entry by its sequence number.
@@ -289,45 +381,51 @@ type VerifyResult struct {
 // Verify walks a chat's entire log, checking the hash chain, recomputing each
 // entry hash, and verifying every signature.
 func (l *Log) Verify(chatID string) (VerifyResult, error) {
-	entries, err := l.store.EntriesSince(chatID, 0)
+	var (
+		prevHash = models.GenesisHash
+		count    uint64
+		reason   string
+	)
+	err := l.store.ScanEntries(chatID, 0, func(e models.LogEntry) bool {
+		switch {
+		case e.Sequence != count:
+			reason = fmt.Sprintf("sequence gap at %d", count)
+		case e.PrevHash != prevHash:
+			reason = fmt.Sprintf("broken chain at seq %d", e.Sequence)
+		case !supportedVersion(e.Message.SchemaVersion):
+			reason = fmt.Sprintf("unsupported schema version at seq %d", e.Sequence)
+		case e.ComputeHash() != e.EntryHash:
+			reason = fmt.Sprintf("tampered entry at seq %d", e.Sequence)
+		case !crypto.VerifyMessage(e.Message):
+			reason = fmt.Sprintf("bad signature at seq %d", e.Sequence)
+		default:
+			prevHash = e.EntryHash
+			count++
+			return true
+		}
+		return false
+	})
 	if err != nil {
 		return VerifyResult{}, err
 	}
-
-	prevHash := models.GenesisHash
-	for i, e := range entries {
-		if e.Sequence != uint64(i) {
-			return VerifyResult{Reason: fmt.Sprintf("sequence gap at %d", i)}, nil
-		}
-		if e.PrevHash != prevHash {
-			return VerifyResult{Reason: fmt.Sprintf("broken chain at seq %d", e.Sequence)}, nil
-		}
-		if !supportedVersion(e.Message.SchemaVersion) {
-			return VerifyResult{Reason: fmt.Sprintf("unsupported schema version at seq %d", e.Sequence)}, nil
-		}
-		if e.ComputeHash() != e.EntryHash {
-			return VerifyResult{Reason: fmt.Sprintf("tampered entry at seq %d", e.Sequence)}, nil
-		}
-		if !crypto.VerifyMessage(e.Message) {
-			return VerifyResult{Reason: fmt.Sprintf("bad signature at seq %d", e.Sequence)}, nil
-		}
-		prevHash = e.EntryHash
-	}
-	return VerifyResult{Valid: true, Entries: uint64(len(entries))}, nil
+	return VerifyResult{Valid: reason == "", Entries: count, Reason: reason}, nil
 }
 
 // SyncBundle is the minimal data a new participant needs to catch up: the
-// latest snapshot (if any) plus all entries recorded after it.
+// latest snapshot (if any) plus the entries recorded after it.
 type SyncBundle struct {
 	Snapshot    *models.MerkleSnapshot `json:"snapshot,omitempty"`
 	NewEntries  []models.LogEntry      `json:"new_entries"`
 	CurrentHash string                 `json:"current_hash"`
+	// NextFrom is set when the tail did not fit in one response; the rest is
+	// available from the history endpoint starting at this sequence.
+	NextFrom *uint64 `json:"next_from,omitempty"`
 }
 
 // Sync returns the catch-up bundle for a chat. New participants verify the
 // snapshot's Merkle root, then replay NewEntries from the snapshot tip.
 func (l *Log) Sync(chatID string) (SyncBundle, error) {
-	var bundle SyncBundle
+	bundle := SyncBundle{CurrentHash: models.GenesisHash}
 	var from uint64
 
 	if snap, err := l.store.LatestSnapshot(chatID); err == nil {
@@ -337,17 +435,16 @@ func (l *Log) Sync(chatID string) (SyncBundle, error) {
 		return SyncBundle{}, err
 	}
 
-	entries, err := l.store.EntriesSince(chatID, from)
+	page, err := l.History(chatID, from, 2*models.SnapshotInterval)
 	if err != nil {
 		return SyncBundle{}, err
 	}
-	bundle.NewEntries = entries
+	bundle.NewEntries = page.Entries
+	bundle.NextFrom = page.NextFrom
 
-	if last, err := l.store.LastEntry(chatID); err == nil {
-		bundle.CurrentHash = last.EntryHash
-	} else if errors.Is(err, storage.ErrNotFound) {
-		bundle.CurrentHash = models.GenesisHash
-	} else {
+	if tip, err := l.store.Tip(chatID); err == nil {
+		bundle.CurrentHash = tip.EntryHash
+	} else if !errors.Is(err, storage.ErrNotFound) {
 		return SyncBundle{}, err
 	}
 	return bundle, nil
