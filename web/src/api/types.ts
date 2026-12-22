@@ -1,3 +1,9 @@
+/** Mirrors models.EntryRef: one entry of a log, identified by its hash. */
+export interface EntryRef {
+  sequence: number
+  entry_hash: string
+}
+
 /** Mirrors models.SignedMessage as the server returns it (binary fields are
  * base64 strings on the wire). */
 export interface SignedMessage {
@@ -10,6 +16,8 @@ export interface SignedMessage {
   filename?: string
   encrypted: boolean
   timestamp: string
+  /** The last entry the author had read; absent if none, or in version 1. */
+  seen?: EntryRef
   public_key: string
   signature: string
 }
@@ -25,6 +33,12 @@ export interface LogEntry {
 /** Mirrors api.historyResponse. */
 export interface HistoryResponse {
   messages: LogEntry[]
+  next_from: number | null
+}
+
+/** Mirrors api.hashesResponse. */
+export interface HashesResponse {
+  hashes: string[]
   next_from: number | null
 }
 

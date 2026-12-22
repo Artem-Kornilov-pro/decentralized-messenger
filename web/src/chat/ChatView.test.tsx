@@ -58,6 +58,8 @@ function mockUseChat(overrides: Partial<ReturnType<typeof useChat>> = {}) {
     loaded: true,
     connection: 'live',
     error: null,
+    historyProblem: null,
+    acceptHistory: vi.fn(),
     hasEarlier: false,
     loadEarlier: vi.fn(),
     send: vi.fn().mockResolvedValue(true),
@@ -82,6 +84,17 @@ beforeEach(() => {
 })
 
 describe('ChatView', () => {
+  it('stops the user from writing while the history is disputed', async () => {
+    const acceptHistory = vi.fn()
+    mockUseChat({ historyProblem: 'missing', acceptHistory })
+    render(<ChatView chatId="c1" identity={identity} />)
+    expect(screen.getByRole('alert')).toHaveTextContent(/no longer has messages/)
+    expect(screen.getByRole('status')).toHaveTextContent('Paused')
+    expect(screen.getByPlaceholderText('Type a message')).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: /continue with the server/i }))
+    expect(acceptHistory).toHaveBeenCalledTimes(1)
+  })
+
   it('shows whether the chat is loading, live or reconnecting', () => {
     mockUseChat({ loaded: false, connection: 'connecting' })
     const { rerender } = render(<ChatView chatId="c1" identity={identity} />)

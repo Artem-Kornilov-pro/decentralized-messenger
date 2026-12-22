@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -29,6 +30,10 @@ var ErrUnsupportedVersion = errors.New("chatlog: unsupported message schema vers
 // Without this check anyone could replay a signed message they have seen.
 var ErrDuplicateMessage = errors.New("chatlog: message is already in the log")
 
+// ErrUnknownHistory is returned when the author of a message has seen an entry
+// this node does not have: either the message is wrong or this node lost history.
+var ErrUnknownHistory = errors.New("chatlog: message refers to history this node does not have")
+
 const (
 	// maxAppendAttempts bounds retries when other nodes append to the same chat
 	// concurrently and win the race for a sequence number.
@@ -41,7 +46,7 @@ const (
 // supportedVersion reports whether this node can validate the given message
 // schema version. Extend this when adding backward-compatible format versions.
 func supportedVersion(v int) bool {
-	return v == models.CurrentSchemaVersion
+	return v == models.SchemaV1 || v == models.SchemaV2
 }
 
 // Log appends signed messages to per-chat append-only logs backed by a
@@ -90,6 +95,17 @@ func (l *Log) Append(msg models.SignedMessage) (models.LogEntry, error) {
 	}
 	if !crypto.VerifyMessage(msg) {
 		return models.LogEntry{}, ErrInvalidSignature
+	}
+
+	// Entries never change, so this can be checked before taking the lock.
+	if seen := msg.Seen; seen != nil {
+		hash, err := l.entryHash(msg.ChatID, seen.Sequence)
+		if err != nil {
+			return models.LogEntry{}, fmt.Errorf("look up seen entry: %w", err)
+		}
+		if hash != seen.EntryHash {
+			return models.LogEntry{}, ErrUnknownHistory
+		}
 	}
 
 	lock := l.chatLock(msg.ChatID)
@@ -197,6 +213,15 @@ func (l *Log) sealSnapshots(chatID string, tip uint64) error {
 		})
 	}
 	return nil
+}
+
+// entryHash returns the hash of one entry, or "" if there is no such entry.
+func (l *Log) entryHash(chatID string, sequence uint64) (string, error) {
+	hashes, err := l.store.EntryHashes(chatID, sequence, sequence)
+	if err != nil || len(hashes) == 0 {
+		return "", err
+	}
+	return hashes[0], nil
 }
 
 func (l *Log) windowHashes(chatID string, from, to uint64) ([]string, error) {
@@ -340,6 +365,15 @@ func (l *Log) Tail(chatID string, limit int) (Page, error) {
 	return l.History(chatID, from, limit)
 }
 
+// Hashes returns up to limit entry hashes starting at sequence from, so that
+// histories can be compared without downloading any content.
+func (l *Log) Hashes(chatID string, from uint64, limit int) ([]string, error) {
+	if from > math.MaxInt64-uint64(limit) { // beyond what storage can address
+		return nil, nil
+	}
+	return l.store.EntryHashes(chatID, from, from+uint64(limit)-1)
+}
+
 // Entry returns a single log entry by its sequence number.
 func (l *Log) Entry(chatID string, sequence uint64) (models.LogEntry, error) {
 	return l.store.Entry(chatID, sequence)
@@ -353,7 +387,8 @@ type MessageVerification struct {
 }
 
 // VerifyEntry checks one message in isolation: supported schema version, intact
-// entry hash, valid signature, and a correct chain link to its predecessor. It
+// entry hash, valid signature, a correct chain link to its predecessor, and
+// that the entry its author had seen is still there. It
 // returns storage.ErrNotFound if the message does not exist.
 func (l *Log) VerifyEntry(chatID string, sequence uint64) (MessageVerification, error) {
 	e, err := l.store.Entry(chatID, sequence)
@@ -372,17 +407,25 @@ func (l *Log) VerifyEntry(chatID string, sequence uint64) (MessageVerification, 
 	default:
 		expectedPrev := models.GenesisHash
 		if sequence > 0 {
-			prev, err := l.store.Entry(chatID, sequence-1)
-			if err != nil {
+			if expectedPrev, err = l.entryHash(chatID, sequence-1); err != nil {
 				return MessageVerification{}, err
 			}
-			expectedPrev = prev.EntryHash
 		}
 		if e.PrevHash != expectedPrev {
 			res.Reason = "broken chain link to previous entry"
-		} else {
-			res.Valid = true
+			return res, nil
 		}
+		if seen := e.Message.Seen; seen != nil {
+			hash, err := l.entryHash(chatID, seen.Sequence)
+			if err != nil {
+				return MessageVerification{}, err
+			}
+			if seen.Sequence >= sequence || hash != seen.EntryHash {
+				res.Reason = "author saw a different history"
+				return res, nil
+			}
+		}
+		res.Valid = true
 	}
 	return res, nil
 }
@@ -395,12 +438,14 @@ type VerifyResult struct {
 }
 
 // Verify walks a chat's entire log, checking the hash chain, recomputing each
-// entry hash, and verifying every signature.
+// entry hash, verifying every signature, and comparing the history with what
+// each author had seen.
 func (l *Log) Verify(chatID string) (VerifyResult, error) {
 	var (
 		prevHash = models.GenesisHash
 		count    uint64
 		reason   string
+		hashes   []string
 	)
 	err := l.store.ScanEntries(chatID, 0, func(e models.LogEntry) bool {
 		switch {
@@ -414,8 +459,12 @@ func (l *Log) Verify(chatID string) (VerifyResult, error) {
 			reason = fmt.Sprintf("tampered entry at seq %d", e.Sequence)
 		case !crypto.VerifyMessage(e.Message):
 			reason = fmt.Sprintf("bad signature at seq %d", e.Sequence)
+		case e.Message.Seen != nil &&
+			(e.Message.Seen.Sequence >= count || hashes[e.Message.Seen.Sequence] != e.Message.Seen.EntryHash):
+			reason = fmt.Sprintf("author of seq %d saw a different history", e.Sequence)
 		default:
 			prevHash = e.EntryHash
+			hashes = append(hashes, e.EntryHash)
 			count++
 			return true
 		}

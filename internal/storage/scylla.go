@@ -68,6 +68,8 @@ var schema = []string{
 // added to log_entries tables created by an older node.
 var addedColumns = []struct{ name, cqlType string }{
 	{"content_hash", "text"},
+	{"seen_sequence", "bigint"},
+	{"seen_hash", "text"}, // empty when the author had seen nothing
 }
 
 const (
@@ -195,12 +197,17 @@ func (s *Scylla) AppendEntry(chatID string, entry models.LogEntry) error {
 		inline, contentHash = nil, hash
 	}
 
+	var seen models.EntryRef
+	if m.Seen != nil {
+		seen = *m.Seen
+	}
+
 	applied, err := s.session.Query(
 		`INSERT INTO log_entries
-		    (chat_id, sequence, schema_version, message_id, sender_id, content, content_hash, content_type, filename, encrypted, ts, public_key, signature, prev_hash, entry_hash)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS`,
+		    (chat_id, sequence, schema_version, message_id, sender_id, content, content_hash, content_type, filename, encrypted, ts, public_key, signature, seen_sequence, seen_hash, prev_hash, entry_hash)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS`,
 		chatID, int64(entry.Sequence), m.SchemaVersion, m.MessageID, m.SenderID, inline, contentHash, m.ContentType, m.Filename, m.Encrypted,
-		m.Timestamp, m.PublicKey, m.Signature, entry.PrevHash, entry.EntryHash,
+		m.Timestamp, m.PublicKey, m.Signature, int64(seen.Sequence), seen.EntryHash, entry.PrevHash, entry.EntryHash,
 	).MapScanCAS(map[string]any{})
 	if err != nil {
 		return err
@@ -271,7 +278,7 @@ func (s *Scylla) Tip(chatID string) (Tip, error) {
 	return Tip{Sequence: uint64(seq), EntryHash: hash}, nil
 }
 
-const entryColumns = `sequence, schema_version, message_id, sender_id, content, content_hash, content_type, filename, encrypted, ts, public_key, signature, prev_hash, entry_hash`
+const entryColumns = `sequence, schema_version, message_id, sender_id, content, content_hash, content_type, filename, encrypted, ts, public_key, signature, seen_sequence, seen_hash, prev_hash, entry_hash`
 
 func (s *Scylla) Entry(chatID string, sequence uint64) (models.LogEntry, error) {
 	iter := s.session.Query(
@@ -339,16 +346,20 @@ func (s *Scylla) EntryHashes(chatID string, from, to uint64) ([]string, error) {
 // and still has to be loaded.
 func scanEntry(chatID string, iter *gocql.Iter) (entry models.LogEntry, contentHash string, ok bool) {
 	var (
-		seq                                        int64
+		seq, seenSeq                               int64
 		schemaVersion                              int
 		messageID, senderID, contentType, filename string
-		prevHash, entryHash                        string
+		seenHash, prevHash, entryHash              string
 		encrypted                                  bool
 		content, publicKey, signature              []byte
 		ts                                         time.Time
 	)
-	if !iter.Scan(&seq, &schemaVersion, &messageID, &senderID, &content, &contentHash, &contentType, &filename, &encrypted, &ts, &publicKey, &signature, &prevHash, &entryHash) {
+	if !iter.Scan(&seq, &schemaVersion, &messageID, &senderID, &content, &contentHash, &contentType, &filename, &encrypted, &ts, &publicKey, &signature, &seenSeq, &seenHash, &prevHash, &entryHash) {
 		return models.LogEntry{}, "", false
+	}
+	var seen *models.EntryRef
+	if seenHash != "" {
+		seen = &models.EntryRef{Sequence: uint64(seenSeq), EntryHash: seenHash}
 	}
 	return models.LogEntry{
 		Sequence: uint64(seq),
@@ -362,6 +373,7 @@ func scanEntry(chatID string, iter *gocql.Iter) (entry models.LogEntry, contentH
 			Filename:      filename,
 			Encrypted:     encrypted,
 			Timestamp:     ts.UTC(),
+			Seen:          seen,
 			PublicKey:     publicKey,
 			Signature:     signature,
 		},

@@ -1,6 +1,7 @@
 import type { SignedMessageJSON } from '../crypto/signedMessage'
 import type {
   ApiError,
+  HashesResponse,
   HistoryResponse,
   InclusionProof,
   LogEntry,
@@ -85,6 +86,15 @@ export function fetchHistory(chatId: string, from: number, limit = 50): Promise<
 /** Fetches the last `count` messages of a chat. */
 export function fetchTail(chatId: string, count = 50): Promise<HistoryResponse> {
   return fetchPage(chatId, { tail: count })
+}
+
+/** Returns the hash of one entry, or null if the server has no such entry. */
+export async function fetchEntryHash(chatId: string, sequence: number): Promise<string | null> {
+  const resp = await request(
+    `/chats/${encodeURIComponent(chatId)}/hashes?from=${sequence}&limit=1`,
+  )
+  const { hashes } = await parseOrThrow<HashesResponse>(resp)
+  return hashes[0] ?? null
 }
 
 /** Fetches a Merkle inclusion proof for a message; 409 until its snapshot seals. */

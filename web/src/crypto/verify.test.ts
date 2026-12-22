@@ -25,40 +25,61 @@ describe('verifyEntry', () => {
   it('accepts every entry the server implementation produces', async () => {
     for (const [i, entry] of entries.entries()) {
       const prev = i > 0 ? entries[i - 1].entry_hash : null
-      expect(await verifyEntry(chatId, entry, prev)).toBeNull()
+      const seen = entry.message.seen ? entries[entry.message.seen.sequence].entry_hash : null
+      expect(await verifyEntry(chatId, entry, prev, seen)).toBeNull()
     }
   })
 
   it('skips the chain link when the previous entry is unknown', async () => {
-    expect(await verifyEntry(chatId, entries[2], null)).toBeNull()
+    expect(await verifyEntry(chatId, entries[2], null, null)).toBeNull()
   })
 
   it('detects altered content', async () => {
-    expect(await verifyEntry(chatId, forge(entries[0], { content: btoa('bye') }), null)).toBe('hash')
+    expect(await verifyEntry(chatId, forge(entries[0], { content: btoa('bye') }), null, null)).toBe('hash')
   })
 
   it('detects altered content even when the entry hash was recomputed', async () => {
     const forged = await rehash(forge(entries[0], { content: btoa('bye') }))
-    expect(await verifyEntry(chatId, forged, null)).toBe('signature')
+    expect(await verifyEntry(chatId, forged, null, null)).toBe('signature')
   })
 
   it('detects a message attributed to another key', async () => {
     const forged = await rehash(forge(entries[0], { public_key: bytesToBase64(new Uint8Array(32)) }))
-    expect(await verifyEntry(chatId, forged, null)).toBe('signature')
+    expect(await verifyEntry(chatId, forged, null, null)).toBe('signature')
   })
 
   it('detects a removed or reordered predecessor', async () => {
-    expect(await verifyEntry(chatId, entries[2], entries[0].entry_hash)).toBe('chain')
-    expect(await verifyEntry(chatId, await rehash({ ...entries[1], sequence: 0 }), null)).toBe('chain')
+    expect(await verifyEntry(chatId, entries[2], entries[0].entry_hash, null)).toBe('chain')
+    expect(await verifyEntry(chatId, await rehash({ ...entries[1], sequence: 0 }), null, null)).toBe('chain')
   })
 
   it('detects a message signed for another chat', async () => {
-    expect(await verifyEntry('other', entries[0], null)).toBe('chat')
+    expect(await verifyEntry('other', entries[0], null, null)).toBe('chat')
+  })
+
+  it('detects that the author had seen a different history', async () => {
+    const reply = entries[4] // written after reading entries[2]
+    expect(reply.message.seen?.sequence).toBe(2)
+    expect(await verifyEntry(chatId, reply, null, null)).toBeNull()
+    expect(await verifyEntry(chatId, reply, null, entries[1].entry_hash)).toBe('history')
+    // Dropping entries moves the reply to a position it cannot have had.
+    expect(await verifyEntry(chatId, await rehash({ ...reply, sequence: 2 }), null, null)).toBe('history')
+  })
+
+  it('ignores a reference that version 1 does not sign', async () => {
+    const seen = { sequence: 9, entry_hash: 'x' }
+    expect(await verifyEntry(chatId, forge(entries[1], { seen }), null, null)).toBeNull()
+  })
+
+  it('detects an altered reference', async () => {
+    const seen = { sequence: 1, entry_hash: entries[1].entry_hash }
+    const forged = await rehash(forge(entries[4], { seen }))
+    expect(await verifyEntry(chatId, forged, null, entries[1].entry_hash)).toBe('signature')
   })
 
   it('rejects unknown schema versions and malformed fields', async () => {
-    expect(await verifyEntry(chatId, forge(entries[0], { schema_version: 2 }), null)).toBe('schema')
-    expect(await verifyEntry(chatId, forge(entries[0], { signature: '%%%' }), null)).toBe('signature')
+    expect(await verifyEntry(chatId, forge(entries[0], { schema_version: 3 }), null, null)).toBe('schema')
+    expect(await verifyEntry(chatId, forge(entries[0], { signature: '%%%' }), null, null)).toBe('signature')
   })
 })
 

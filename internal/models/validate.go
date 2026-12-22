@@ -3,6 +3,7 @@ package models
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 	"unicode/utf8"
 )
@@ -15,6 +16,8 @@ const (
 	MaxContentTypeBytes = 128
 	MaxFilenameBytes    = 1024
 )
+
+var entryHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ErrInvalidMessage is returned when a message is malformed regardless of its
 // signature.
@@ -41,6 +44,15 @@ func (m SignedMessage) Validate() error {
 			return fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalidMessage, f.name, f.max)
 		case !utf8.ValidString(f.value):
 			return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidMessage, f.name)
+		}
+	}
+
+	if m.Seen != nil {
+		if m.SchemaVersion < SchemaV2 {
+			return fmt.Errorf("%w: seen is not signed in schema version %d", ErrInvalidMessage, m.SchemaVersion)
+		}
+		if !entryHash.MatchString(m.Seen.EntryHash) {
+			return fmt.Errorf("%w: seen.entry_hash must be 64 lowercase hex digits", ErrInvalidMessage)
 		}
 	}
 

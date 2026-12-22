@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from '../i18n/LanguageContext'
+import { loadCheckpoint } from './checkpoint'
 import { verifyChat, type ChatVerification } from './verifyChat'
 
 interface Props {
@@ -19,7 +20,7 @@ export function ChatVerifyBar({ chatId }: Props) {
   const check = async () => {
     setStatus({ kind: 'checking' })
     try {
-      setStatus({ kind: 'done', result: await verifyChat(chatId) })
+      setStatus({ kind: 'done', result: await verifyChat(chatId, loadCheckpoint(chatId)) })
     } catch (err) {
       setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) })
     }

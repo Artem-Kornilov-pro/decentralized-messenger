@@ -1,4 +1,4 @@
-import { attach, expect, generateKey, join, message, newChatId, pasteKey, say, test } from './helpers'
+import { attach, expect, generateKey, join, message, newChatId, pasteKey, say, tamper, test } from './helpers'
 
 // The smallest valid PNG: one transparent pixel.
 const PNG = Buffer.from(
@@ -39,17 +39,38 @@ test('a message altered by the server is flagged', async ({ openUser }) => {
   await join(alice, chatId)
   await say(alice, 'Pay Bob 10')
 
-  await alice.route('**/messages?*', async (route) => {
-    const response = await route.fetch()
-    const body = await response.json()
+  await tamper(alice, /\/messages\?/, (body) => {
     for (const entry of body.messages) {
       entry.message.content = Buffer.from('Pay Bob 99').toString('base64')
     }
-    await route.fulfill({ response, json: body })
   })
   await alice.reload()
   await alice.getByRole('button', { name: chatId, exact: true }).click()
   await expect(message(alice, 'Pay Bob 99').getByRole('alert')).toContainText('altered')
+})
+
+test('a server that hides messages already read is caught', async ({ openUser }) => {
+  const chatId = newChatId()
+  const alice = await openUser('alice')
+  await join(alice, chatId)
+  await say(alice, 'first')
+  await say(alice, 'second')
+
+  // The server pretends the last message never existed.
+  await tamper(alice, /\/messages\?/, (body) => {
+    body.messages = body.messages.filter((e: { sequence: number }) => e.sequence < 1)
+  })
+  await tamper(alice, /\/hashes\?/, (body, params) => {
+    if (params.get('from') === '1') body.hashes = []
+  })
+  await alice.reload()
+  await alice.getByRole('button', { name: chatId, exact: true }).click()
+  await expect(alice.getByRole('alert')).toContainText('no longer has messages you have already read')
+  await expect(alice.getByPlaceholder('Type a message')).toBeDisabled()
+
+  await alice.getByRole('button', { name: 'Continue with the server' }).click()
+  await expect(message(alice, 'first')).toBeVisible()
+  await expect(alice.getByPlaceholder('Type a message')).toBeEnabled()
 })
 
 test('a large video survives the round trip', async ({ openUser }) => {

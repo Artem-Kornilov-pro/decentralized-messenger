@@ -9,6 +9,8 @@ interface Props {
   entry: LogEntry
   /** Hash of the entry before this one, or null if it is not loaded. */
   prevHash: string | null
+  /** Hash of the entry its author had seen, or null if it is not loaded. */
+  seenHash: string | null
 }
 
 type VerifyStatus = { kind: 'checking' } | { kind: 'done'; failure: VerifyFailure | null }
@@ -20,20 +22,20 @@ type ProofStatus =
 
 /** Checks a message in the browser as soon as it is shown, and on request its
  * Merkle inclusion proof once the covering snapshot has sealed. */
-export function MessageVerify({ chatId, entry, prevHash }: Props) {
+export function MessageVerify({ chatId, entry, prevHash, seenHash }: Props) {
   const [verify, setVerify] = useState<VerifyStatus>({ kind: 'checking' })
   const [proof, setProof] = useState<ProofStatus>({ kind: 'idle' })
   const { t } = useTranslation()
 
   useEffect(() => {
     let cancelled = false
-    void verifyEntry(chatId, entry, prevHash).then((failure) => {
+    void verifyEntry(chatId, entry, prevHash, seenHash).then((failure) => {
       if (!cancelled) setVerify({ kind: 'done', failure })
     })
     return () => {
       cancelled = true
     }
-  }, [chatId, entry, prevHash])
+  }, [chatId, entry, prevHash, seenHash])
 
   const checkProof = async () => {
     setProof({ kind: 'checking' })

@@ -2,14 +2,25 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useChat } from './useChat'
-import { fetchHistory, fetchTail, sendPhoto, sendText, sendVideo } from '../api/client'
+import {
+  ApiRequestError,
+  fetchEntryHash,
+  fetchHistory,
+  fetchTail,
+  sendPhoto,
+  sendText,
+  sendVideo,
+} from '../api/client'
 import { openStream, type StreamHandlers } from '../api/stream'
 import { sign } from '../crypto/ed25519'
 import { encrypt } from '../crypto/aesgcm'
 import type { Identity } from '../identity/types'
 import type { LogEntry } from '../api/types'
+import { loadCheckpoint, saveCheckpoint } from './checkpoint'
 
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', async (importOriginal) => ({
+  ApiRequestError: (await importOriginal<typeof import('../api/client')>()).ApiRequestError,
+  fetchEntryHash: vi.fn(),
   fetchHistory: vi.fn(),
   fetchTail: vi.fn(),
   sendText: vi.fn(),
@@ -64,6 +75,8 @@ let stream: StreamHandlers
 let closeStream: () => void
 
 beforeEach(() => {
+  localStorage.clear()
+  vi.mocked(fetchEntryHash).mockImplementation(async (_chatId, sequence) => `hash-${sequence}`)
   closeStream = vi.fn<() => void>()
   vi.mocked(sign).mockResolvedValue(new Uint8Array([9, 9, 9]))
   vi.mocked(encrypt).mockImplementation((_key, plaintext) =>
@@ -247,6 +260,61 @@ describe('useChat', () => {
     expect(closeStream).not.toHaveBeenCalled()
     unmount()
     expect(closeStream).toHaveBeenCalledTimes(1)
+  })
+
+  describe('history already read', () => {
+    it('remembers the last entry and signs it into the next message', async () => {
+      const result = await loadedHook([3, 4])
+      expect(loadCheckpoint('c1')).toEqual({ sequence: 4, entry_hash: 'hash-4' })
+
+      vi.mocked(sendText).mockResolvedValueOnce(entry(5))
+      await act(() => result.current.send('hi'))
+      expect(vi.mocked(sendText).mock.calls[0][1]).toMatchObject({
+        schema_version: 2,
+        seen: { sequence: 4, entry_hash: 'hash-4' },
+      })
+      expect(loadCheckpoint('c1')).toEqual({ sequence: 5, entry_hash: 'hash-5' })
+    })
+
+    it('says nothing was seen in an empty chat', async () => {
+      const result = await loadedHook()
+      vi.mocked(sendText).mockResolvedValueOnce(entry(0))
+      await act(() => result.current.send('first'))
+      expect(vi.mocked(sendText).mock.calls[0][1]).not.toHaveProperty('seen')
+    })
+
+    it.each([
+      ['missing', null],
+      ['rewritten', 'other-hash'],
+    ])('reports it as %s and loads the new version only when accepted', async (problem, hash) => {
+      saveCheckpoint('c1', { sequence: 9, entry_hash: 'hash-9' })
+      vi.mocked(fetchEntryHash).mockResolvedValue(hash)
+      vi.mocked(fetchTail).mockResolvedValue(page([0]))
+      const { result } = renderHook(() => useChat('c1', identity, null))
+      await waitFor(() => expect(result.current.historyProblem).toBe(problem))
+      expect(fetchTail).not.toHaveBeenCalled()
+      expect(loadCheckpoint('c1')?.sequence).toBe(9)
+
+      act(() => result.current.acceptHistory())
+      await waitFor(() => expect(sequences(result)).toEqual([0]))
+      expect(result.current.historyProblem).toBeNull()
+      expect(loadCheckpoint('c1')?.sequence).toBe(0)
+    })
+
+    it('notices a server that comes back without its data', async () => {
+      const result = await loadedHook([0, 1])
+      vi.mocked(fetchEntryHash).mockResolvedValue(null)
+      await act(async () => stream.onOpen?.())
+      expect(result.current.historyProblem).toBe('missing')
+    })
+
+    it('compares again when the node does not know what was read', async () => {
+      const result = await loadedHook([0, 1])
+      vi.mocked(sendText).mockRejectedValueOnce(new ApiRequestError(409, 'unknown history'))
+      vi.mocked(fetchEntryHash).mockResolvedValue(null)
+      await act(() => result.current.send('hi'))
+      await waitFor(() => expect(result.current.historyProblem).toBe('missing'))
+    })
   })
 
   describe('sendAttachment', () => {

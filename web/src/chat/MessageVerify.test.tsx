@@ -31,20 +31,20 @@ beforeEach(() => {
 })
 
 async function requestProof() {
-  render(<MessageVerify chatId="demo" entry={entry} prevHash="prev" />)
+  render(<MessageVerify chatId="demo" entry={entry} prevHash="prev" seenHash="seen" />)
   await userEvent.click(screen.getByRole('button', { name: /^proof$/i }))
 }
 
 describe('MessageVerify', () => {
   it('verifies the message without being asked', async () => {
-    render(<MessageVerify chatId="demo" entry={entry} prevHash="prev" />)
+    render(<MessageVerify chatId="demo" entry={entry} prevHash="prev" seenHash="seen" />)
     expect(await screen.findByText(/verified/)).toBeInTheDocument()
-    expect(verifyEntry).toHaveBeenCalledWith('demo', entry, 'prev')
+    expect(verifyEntry).toHaveBeenCalledWith('demo', entry, 'prev', 'seen')
   })
 
   it('raises an alert for a message that fails verification', async () => {
     vi.mocked(verifyEntry).mockResolvedValue('signature')
-    render(<MessageVerify chatId="demo" entry={entry} prevHash={null} />)
+    render(<MessageVerify chatId="demo" entry={entry} prevHash={null} seenHash={null} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('invalid signature')
   })
 

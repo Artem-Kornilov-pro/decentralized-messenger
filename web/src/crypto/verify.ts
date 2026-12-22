@@ -4,7 +4,7 @@
 import type { LogEntry, ProofNode } from '../api/types'
 import { base64ToBytes, utf8ToBytes } from './base64'
 import { verify } from './ed25519'
-import { SCHEMA_VERSION, wireSigningPayload } from './signedMessage'
+import { SUPPORTED_VERSIONS, wireSigningPayload } from './signedMessage'
 
 /** prev_hash of the first entry in every chat. */
 export const GENESIS_HASH = '0'.repeat(64)
@@ -16,6 +16,7 @@ export type VerifyFailure =
   | 'hash' // content does not match the entry hash
   | 'signature' // not signed by the claimed key
   | 'chain' // does not follow the previous entry
+  | 'history' // its author had read an entry that is not in this log
 
 async function sha256Hex(data: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', data as BufferSource)
@@ -33,16 +34,17 @@ export async function computeEntryHash(entry: LogEntry): Promise<string> {
   return sha256Hex(utf8ToBytes(`${entry.sequence}:${entry.prev_hash}:${messageDigest}`))
 }
 
-/** Checks one entry of a chat. Pass the previous entry's hash to check the
- * chain link as well, or null when that entry is not at hand. Returns null if
- * everything checks out. */
+/** Checks one entry of a chat. The hashes of the previous entry and of the one
+ * the author had seen are compared as well; pass null for an entry that is not
+ * at hand. Returns null if everything checks out. */
 export async function verifyEntry(
   chatId: string,
   entry: LogEntry,
   prevHash: string | null,
+  seenHash: string | null,
 ): Promise<VerifyFailure | null> {
   const { message } = entry
-  if (message.schema_version !== SCHEMA_VERSION) return 'schema'
+  if (!SUPPORTED_VERSIONS.includes(message.schema_version)) return 'schema'
   if (message.chat_id !== chatId) return 'chat'
   try {
     if ((await computeEntryHash(entry)) !== entry.entry_hash) return 'hash'
@@ -57,6 +59,12 @@ export async function verifyEntry(
   }
   const expectedPrev = entry.sequence === 0 ? GENESIS_HASH : prevHash
   if (expectedPrev !== null && entry.prev_hash !== expectedPrev) return 'chain'
+  // Version 1 does not sign `seen`, so anyone could have put it there.
+  if (message.seen && message.schema_version >= 2) {
+    const { sequence, entry_hash } = message.seen
+    if (sequence >= entry.sequence) return 'history'
+    if (seenHash !== null && entry_hash !== seenHash) return 'history'
+  }
   return null
 }
 

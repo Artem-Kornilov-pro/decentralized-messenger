@@ -105,6 +105,11 @@ func (m *Messenger) Tail(chatID string, limit int) (chatlog.Page, error) {
 	return m.log.Tail(chatID, limit)
 }
 
+// Hashes returns up to limit entry hashes starting at sequence from.
+func (m *Messenger) Hashes(chatID string, from uint64, limit int) ([]string, error) {
+	return m.log.Hashes(chatID, from, limit)
+}
+
 // Message returns a single message by its sequence number.
 func (m *Messenger) Message(chatID string, sequence uint64) (models.LogEntry, error) {
 	return m.log.Entry(chatID, sequence)

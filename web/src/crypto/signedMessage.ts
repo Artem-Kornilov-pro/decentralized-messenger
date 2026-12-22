@@ -1,11 +1,13 @@
 // Reproduces internal/models/message.go's SignedMessage and SigningPayload
 // byte-for-byte. The signature covers exactly these bytes, so any mismatch
 // here makes every message the frontend sends fail verification.
-import type { SignedMessage } from '../api/types'
+import type { EntryRef, SignedMessage } from '../api/types'
 import { bytesToBase64, utf8ToBytes } from './base64'
 import { formatTimestamp } from './timestamp'
 
-export const SCHEMA_VERSION = 1
+/** The version this client writes. Version 2 added `seen` to the signature. */
+export const SCHEMA_VERSION = 2
+export const SUPPORTED_VERSIONS: readonly number[] = [1, 2]
 export const CONTENT_TYPE_TEXT = 'text/plain'
 
 export interface UnsignedMessage {
@@ -19,6 +21,8 @@ export interface UnsignedMessage {
   encrypted: boolean
   /** Already formatted as Go's RFC3339Nano would render it (see formatTimestamp). */
   timestamp: string
+  /** The last entry the author has read, or null if none. */
+  seen: EntryRef | null
   publicKey: Uint8Array
 }
 
@@ -33,6 +37,7 @@ export interface SignedMessageJSON {
   filename: string
   encrypted: boolean
   timestamp: string
+  seen?: EntryRef
   public_key: string
   signature: string
 }
@@ -52,6 +57,7 @@ export function newMessage(
   contentType: string,
   filename: string,
   encrypted: boolean,
+  seen: EntryRef | null,
 ): UnsignedMessage {
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -63,6 +69,7 @@ export function newMessage(
     filename,
     encrypted,
     timestamp: formatTimestamp(new Date()),
+    seen,
     publicKey,
   }
 }
@@ -99,20 +106,23 @@ function canonicalJSON(fields: Record<string, string>): string {
 
 /** Reproduces SignedMessage.SigningPayload() for a message in wire format. */
 export function wireSigningPayload(m: Omit<SignedMessage, 'signature'>): Uint8Array {
-  return utf8ToBytes(
-    canonicalJSON({
-      schema_version: String(m.schema_version),
-      message_id: m.message_id,
-      chat_id: m.chat_id,
-      sender_id: m.sender_id,
-      content: m.content,
-      content_type: m.content_type,
-      filename: m.filename ?? '',
-      encrypted: m.encrypted ? 'true' : 'false',
-      timestamp: m.timestamp,
-      public_key: m.public_key,
-    }),
-  )
+  const fields: Record<string, string> = {
+    schema_version: String(m.schema_version),
+    message_id: m.message_id,
+    chat_id: m.chat_id,
+    sender_id: m.sender_id,
+    content: m.content,
+    content_type: m.content_type,
+    filename: m.filename ?? '',
+    encrypted: m.encrypted ? 'true' : 'false',
+    timestamp: m.timestamp,
+    public_key: m.public_key,
+  }
+  if (m.schema_version >= 2) {
+    fields.seen_sequence = m.seen ? String(m.seen.sequence) : ''
+    fields.seen_hash = m.seen?.entry_hash ?? ''
+  }
+  return utf8ToBytes(canonicalJSON(fields))
 }
 
 /** Reproduces SignedMessage.SigningPayload(). */
@@ -132,6 +142,7 @@ export function toWireFormat(m: UnsignedMessage, signature: Uint8Array): SignedM
     filename: m.filename,
     encrypted: m.encrypted,
     timestamp: m.timestamp,
+    ...(m.seen && { seen: m.seen }),
     public_key: bytesToBase64(m.publicKey),
     signature: bytesToBase64(signature),
   }

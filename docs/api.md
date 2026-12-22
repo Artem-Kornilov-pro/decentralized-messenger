@@ -48,6 +48,7 @@ only `/chats/`; the node itself is on port 8080.
 | `GET`  | `/chats/{chatID}/messages/{sequence}/verify` | Verify one message |
 | `POST` | `/chats/{chatID}/photos` | Append a pre-signed, encrypted photo |
 | `POST` | `/chats/{chatID}/videos` | Append a pre-signed, encrypted video |
+| `GET`  | `/chats/{chatID}/hashes` | List entry hashes without content |
 | `GET`  | `/chats/{chatID}/verify` | Verify full chat integrity |
 | `GET`  | `/chats/{chatID}/sync` | Catch-up bundle for a new participant |
 | `GET`  | `/chats/{chatID}/ws` | WebSocket stream of new-entry/snapshot events |
@@ -92,7 +93,7 @@ exactly as in the photo/video flow.
 The request body is a complete `SignedMessage` (see the response shape
 below): `schema_version`, `message_id`, `chat_id`, `sender_id`, `content`
 (base64), `content_type`, `filename` (optional), `encrypted`, `timestamp`,
-`public_key`, and `signature` — all base64 for binary fields. Since
+`seen` (optional), `public_key`, and `signature` — all base64 for binary fields. Since
 `curl`/`jq` cannot compute an Ed25519 signature, build and sign it in Go:
 
 ```go
@@ -105,6 +106,11 @@ body, _ := json.Marshal(msg)
 http.Post(BASE+"/chats/demo/messages", "application/json", bytes.NewReader(body))
 ```
 
+`seen` is the last entry you have read, as `{"sequence": 4, "entry_hash": "…"}`;
+set `msg.Seen` before signing. Leave it out only if you have read nothing. If the
+node does not have that entry it answers `409`: either the reference is wrong, or
+the node has lost or changed history you have already read.
+
 `timestamp` must not be finer than a millisecond, because that is what storage
 keeps. A `message_id` is accepted once per chat: sending the same message again
 returns `409`, so retrying after a lost response is safe.
@@ -115,7 +121,7 @@ Response `201 Created` — a log entry:
 {
   "sequence": 0,
   "message": {
-    "schema_version": 1,
+    "schema_version": 2,
     "message_id": "…",
     "chat_id": "demo",
     "sender_id": "alice",
@@ -152,6 +158,19 @@ curl -s "$BASE/chats/demo/messages?tail=50"
 
 A page also ends early once it holds 32 MiB of content, so always follow
 `next_from` rather than counting messages.
+
+### `GET /chats/{chatID}/hashes`
+
+Entry hashes in order, without any content. Query params: `from` (default `0`)
+and `limit` (default and maximum `1000`). Use it to check that the entry you read
+last is still in place, or to compare two nodes.
+
+```bash
+curl -s "$BASE/chats/demo/hashes?from=41&limit=1"
+# {"hashes":["08ded891e4fa6408…"],"next_from":42}
+```
+
+A page shorter than `limit` has `"next_from": null`.
 
 ### `GET /chats/{chatID}/messages/{sequence}`
 
@@ -296,7 +315,7 @@ Errors are returned as `{"error": "message"}` with an appropriate status code:
 |--------|---------|
 | `400 Bad Request` | Malformed body or query parameter |
 | `404 Not Found` | Message does not exist |
-| `409 Conflict` | The message is already in the log, or no snapshot covers it yet |
+| `409 Conflict` | The message is already in the log, it refers to an entry the node does not have, or no snapshot covers it yet |
 | `413 Content Too Large` | The text, photo, video or request body exceeds its limit |
 | `422 Unprocessable Entity` | Invalid signature, unsupported schema version, malformed metadata, wrong content type |
 | `429 Too Many Requests` | Client IP exceeded its rate limit; see `Retry-After` |
@@ -316,7 +335,9 @@ ignored when it comes from anyone else.
 ## Schema version
 
 Every message carries a `schema_version` that is **bound into the signature**.
-A node only accepts and verifies versions it understands (currently `1`);
-messages with an unknown version are rejected with `422`. Because the version is
+A node only accepts and verifies versions it understands (`1` and `2`);
+messages with an unknown version are rejected with `422`. Version 2 adds `seen`
+to the signed payload as `seen_sequence` and `seen_hash`, both empty strings when
+the author had read nothing. Because the version is
 part of the signed canonical payload, a future format change bumps the version
 without ever making an old message's signature ambiguous or invalid.

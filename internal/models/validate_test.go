@@ -23,6 +23,11 @@ func TestValidate(t *testing.T) {
 		"sender id not UTF-8":       func(m *SignedMessage) { m.SenderID = "\xff" },
 		"sub-millisecond timestamp": func(m *SignedMessage) { m.Timestamp = m.Timestamp.Add(time.Nanosecond) },
 		"zero timestamp":            func(m *SignedMessage) { m.Timestamp = time.Time{} },
+		"malformed seen hash":       func(m *SignedMessage) { m.Seen = &EntryRef{EntryHash: "abc"} },
+		"seen outside the signature": func(m *SignedMessage) {
+			m.SchemaVersion = SchemaV1
+			m.Seen = &EntryRef{EntryHash: GenesisHash}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := valid()

@@ -17,7 +17,7 @@ describe('ChatVerifyBar', () => {
     vi.mocked(verifyChat).mockResolvedValue({ valid: true, entries: 12 })
     await check()
     expect(await screen.findByText(/all 12 messages are authentic/)).toBeInTheDocument()
-    expect(verifyChat).toHaveBeenCalledWith('demo')
+    expect(verifyChat).toHaveBeenCalledWith('demo', null)
   })
 
   it('names the message that broke the check', async () => {
