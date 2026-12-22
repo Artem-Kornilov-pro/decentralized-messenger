@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { bytesToBase64 } from '../crypto/base64'
 import { fingerprint } from '../identity/fingerprint'
 import type { Identity } from '../identity/types'
 import { useTranslation } from '../i18n/LanguageContext'
 import { ChatVerifyBar } from './ChatVerifyBar'
 import { ContentKeyPanel } from './ContentKeyPanel'
+import { HistoryAlert } from './HistoryAlert'
 import { MediaMessage } from './MediaMessage'
 import { MessageVerify } from './MessageVerify'
 import { TextMessage } from './TextMessage'
@@ -25,8 +26,18 @@ const STICK_TO_BOTTOM_PX = 80
 
 export function ChatView({ chatId, identity }: Props) {
   const { contentKey, generate, setFromBase64 } = useContentKey(chatId)
-  const { messages, loaded, connection, error, hasEarlier, loadEarlier, send, sendAttachment } =
-    useChat(chatId, identity, contentKey)
+  const {
+    messages,
+    loaded,
+    connection,
+    error,
+    historyProblem,
+    acceptHistory,
+    hasEarlier,
+    loadEarlier,
+    send,
+    sendAttachment,
+  } = useChat(chatId, identity, contentKey)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -35,6 +46,11 @@ export function ChatView({ chatId, identity }: Props) {
   const atBottomRef = useRef(true)
   const { t, lang } = useTranslation()
   const ownKey = bytesToBase64(identity.publicKey)
+
+  const hashes = useMemo(
+    () => new Map(messages.map((e) => [e.sequence, e.entry_hash])),
+    [messages],
+  )
 
   // Follow new messages, unless the user scrolled up to read older ones.
   const followNewest = () => {
@@ -74,9 +90,11 @@ export function ChatView({ chatId, identity }: Props) {
     await track(sendAttachment(file))
   }
 
-  const status = !loaded
-    ? t('chatView.statusLoading')
-    : connection === 'live'
+  const status = historyProblem
+    ? t('chatView.statusPaused')
+    : !loaded
+      ? t('chatView.statusLoading')
+      : connection === 'live'
       ? t('chatView.statusLive')
       : t('chatView.statusReconnecting')
 
@@ -84,7 +102,7 @@ export function ChatView({ chatId, identity }: Props) {
     <section className="chat-view">
       <header className="chat-header">
         <h2 className="chat-title">{chatId}</h2>
-        <span className={`chat-status ${loaded && connection === 'live' ? 'live' : ''}`} role="status">
+        <span className={`chat-status ${loaded && !historyProblem && connection === 'live' ? 'live' : ''}`} role="status">
           {status}
         </span>
         <ChatVerifyBar chatId={chatId} />
@@ -112,10 +130,8 @@ export function ChatView({ chatId, identity }: Props) {
           </li>
         )}
         {loaded && messages.length === 0 && <li className="no-messages">{t('chatView.empty')}</li>}
-        {messages.map((entry, i) => {
+        {messages.map((entry) => {
           const { message } = entry
-          const previous = messages[i - 1]
-          const prevHash = previous?.sequence === entry.sequence - 1 ? previous.entry_hash : null
           return (
             <li key={entry.sequence} className={message.public_key === ownKey ? 'message mine' : 'message'}>
               <span className="message-meta">
@@ -138,12 +154,18 @@ export function ChatView({ chatId, identity }: Props) {
               ) : (
                 <TextMessage entry={entry} contentKey={contentKey} />
               )}
-              <MessageVerify chatId={chatId} entry={entry} prevHash={prevHash} />
+              <MessageVerify
+                chatId={chatId}
+                entry={entry}
+                prevHash={hashes.get(entry.sequence - 1) ?? null}
+                seenHash={hashes.get(message.seen?.sequence ?? -1) ?? null}
+              />
             </li>
           )
         })}
       </ul>
 
+      {historyProblem && <HistoryAlert problem={historyProblem} onAccept={acceptHistory} />}
       {error && (
         <p className="chat-error" role="alert">
           {error}
@@ -157,18 +179,18 @@ export function ChatView({ chatId, identity }: Props) {
           onChange={(e) => setDraft(e.target.value)}
           placeholder={t('chatView.composerPlaceholder')}
           aria-label={t('chatView.composerPlaceholder')}
-          disabled={sending}
+          disabled={sending || historyProblem !== null}
           autoFocus
         />
         <button
           type="button"
-          disabled={!contentKey || sending}
+          disabled={!contentKey || sending || historyProblem !== null}
           title={contentKey ? t('chatView.attachTitleReady') : t('chatView.attachTitleNoKey')}
           onClick={() => fileInputRef.current?.click()}
         >
           {t('chatView.attach')}
         </button>
-        <button type="submit" className="primary" disabled={sending || draft.trim() === ''}>
+        <button type="submit" className="primary" disabled={sending || historyProblem !== null || draft.trim() === ''}>
           {sending ? t('chatView.sending') : t('chatView.send')}
         </button>
         <input

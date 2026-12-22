@@ -21,6 +21,9 @@ TypeScript.
   50 MiB) are encrypted with AES-256-GCM. The server stores only ciphertext.
 - **Tamper-evident history.** Entries form a hash chain, and every 100 messages
   are sealed with a Merkle root.
+- **Protection against omission.** Authors also sign the last entry they had
+  read, and the browser remembers how far it got. A server that drops or
+  rewrites messages people have seen is caught.
 - **Verification on the client.** The browser checks each message it shows, can
   check a whole chat, and can verify a Merkle proof for a single message.
 - **Live updates** over WebSocket, with automatic reconnection.
@@ -94,13 +97,13 @@ HTTP API.
 | The server or database alters a message | Detected: the signature and entry hash no longer match |
 | Someone posts under another person's key | Rejected: they cannot produce the signature |
 | A message is replayed or copied to another chat | Rejected: the message and chat IDs are signed |
+| The server drops a message and rebuilds the hashes | Detected by anyone who had read it, and by everyone once someone who had read it writes again |
 | The server reads an encrypted message | Impossible without the chat key |
 
 This is a learning project and has not been audited. Its known limits:
 
-- **Omission.** Authors sign messages, but nobody signs the order of the log.
-  Whoever controls the database can drop messages and rebuild the hashes. Only
-  a reader who remembers an earlier entry hash or Merkle root would notice.
+- **Unseen messages can be withheld.** A server can hide a new message from
+  people who have not read it yet, until someone who has read it replies.
 - **Names are not unique.** Anyone can call themselves "alice". Compare the
   fingerprint shown next to the name.
 - **Chats have no access control.** Anyone who knows a chat ID can read its

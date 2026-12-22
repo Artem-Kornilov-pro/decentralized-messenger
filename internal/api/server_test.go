@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -561,4 +562,34 @@ func TestStorageFailureIs500WithoutDetails(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "10.0.0.7") {
 		t.Fatalf("want an opaque 500, got %d: %s", rec.Code, rec.Body)
 	}
+}
+
+func TestHashesEndpoint(t *testing.T) {
+	h := newTestServer()
+	var want []string
+	for i := 0; i < 3; i++ {
+		want = append(want, sendText(t, h, "c1", fmt.Sprintf("m-%d", i)).EntryHash)
+	}
+	for query, expected := range map[string]string{
+		"":                           fmt.Sprintf(`{"hashes":["%s","%s","%s"],"next_from":null}`, want[0], want[1], want[2]),
+		"?from=1&limit=1":            fmt.Sprintf(`{"hashes":["%s"],"next_from":2}`, want[1]),
+		"?from=3":                    `{"hashes":[],"next_from":null}`,
+		"?from=18446744073709551615": `{"hashes":[],"next_from":null}`,
+	} {
+		rec := getWithIP(h, "/chats/c1/hashes"+query, "10.0.0.1:1")
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != expected {
+			t.Errorf("%q: got %d %s, want %s", query, rec.Code, rec.Body, expected)
+		}
+	}
+	if rec := getWithIP(h, "/chats/c1/hashes?limit=0", "10.0.0.1:1"); rec.Code != http.StatusBadRequest {
+		t.Errorf("limit=0: want 400, got %d", rec.Code)
+	}
+}
+
+func TestSendRejectsUnknownHistory(t *testing.T) {
+	h := newTestServer()
+	priv, pub, _ := crypto.GenerateKeyPair()
+	msg := models.NewMessage("c1", "alice", pub, []byte("hi"), models.ContentTypeText, "", false)
+	msg.Seen = &models.EntryRef{Sequence: 5, EntryHash: models.GenesisHash}
+	postMessage(t, h, "/chats/c1/messages", crypto.SignMessage(msg, priv), http.StatusConflict)
 }

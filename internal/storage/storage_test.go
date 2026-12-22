@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,10 @@ func forEachStorage(t *testing.T, test func(t *testing.T, s Storage, chatID stri
 }
 
 func testEntry(seq uint64, content []byte) models.LogEntry {
+	var seen *models.EntryRef
+	if seq > 0 {
+		seen = &models.EntryRef{Sequence: seq - 1, EntryHash: fmt.Sprintf("hash-%d", seq-1)}
+	}
 	return models.LogEntry{
 		Sequence: seq,
 		Message: models.SignedMessage{
@@ -49,6 +54,7 @@ func testEntry(seq uint64, content []byte) models.LogEntry {
 			Timestamp:     time.UnixMilli(1_700_000_000_123).UTC(),
 			PublicKey:     []byte("pub"),
 			Signature:     []byte("sig"),
+			Seen:          seen,
 		},
 		PrevHash:  "prev",
 		EntryHash: fmt.Sprintf("hash-%d", seq),
@@ -90,14 +96,16 @@ func TestAppendAndRead(t *testing.T) {
 			t.Fatalf("unexpected tip %+v, %v", tip, err)
 		}
 
-		got, err := s.Entry(chatID, 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := testEntry(2, []byte("hi"))
-		if got.EntryHash != want.EntryHash || !bytes.Equal(got.Message.Content, want.Message.Content) ||
-			!got.Message.Timestamp.Equal(want.Message.Timestamp) {
-			t.Fatalf("entry changed in storage: %+v", got)
+		for _, seq := range []uint64{0, 2} { // the first one has no Seen
+			got, err := s.Entry(chatID, seq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := testEntry(seq, []byte("hi"))
+			want.Message.ChatID = got.Message.ChatID
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("entry changed in storage:\n got %+v\nwant %+v", got, want)
+			}
 		}
 
 		if ok, err := s.HasMessage(chatID, "m-3"); !ok || err != nil {

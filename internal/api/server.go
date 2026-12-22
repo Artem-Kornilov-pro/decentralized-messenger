@@ -47,6 +47,7 @@ var upgrader = websocket.Upgrader{
 const (
 	defaultHistoryLimit = 50
 	maxHistoryLimit     = 200
+	maxHashesLimit      = 1000
 )
 
 // Server wires the Messenger service to HTTP handlers.
@@ -95,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /chats/{chatID}/photos", s.handleSubmit(s.svc.SubmitPhoto))
 	mux.HandleFunc("POST /chats/{chatID}/videos", s.handleSubmit(s.svc.SubmitVideo))
 	mux.HandleFunc("GET /chats/{chatID}/verify", s.handleVerify)
+	mux.HandleFunc("GET /chats/{chatID}/hashes", s.handleHashes)
 	mux.HandleFunc("GET /chats/{chatID}/sync", s.handleSync)
 	mux.HandleFunc("GET /chats/{chatID}/ws", s.handleStream)
 
@@ -154,6 +156,8 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "message not found")
 	case errors.Is(err, chatlog.ErrDuplicateMessage):
 		writeError(w, http.StatusConflict, "message is already in the log")
+	case errors.Is(err, chatlog.ErrUnknownHistory):
+		writeError(w, http.StatusConflict, "message refers to history this node does not have")
 	case errors.Is(err, chatlog.ErrNotSnapshotted):
 		writeError(w, http.StatusConflict, "no snapshot yet covers this message (snapshots seal every 100 messages)")
 	case errors.Is(err, service.ErrContentTooLarge):
@@ -212,6 +216,38 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, historyResponse{Messages: page.Entries, NextFrom: page.NextFrom})
+}
+
+// hashesResponse lists entry hashes in order, starting at the requested one.
+type hashesResponse struct {
+	Hashes   []string `json:"hashes"`
+	NextFrom *uint64  `json:"next_from"`
+}
+
+func (s *Server) handleHashes(w http.ResponseWriter, r *http.Request) {
+	from, err := parseUintQuery(r, "from", 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid 'from' parameter")
+		return
+	}
+	count, err := parseUintQuery(r, "limit", maxHashesLimit)
+	if err != nil || count == 0 {
+		writeError(w, http.StatusBadRequest, "invalid 'limit' parameter")
+		return
+	}
+	limit := int(min(count, maxHashesLimit))
+
+	hashes, err := s.svc.Hashes(r.PathValue("chatID"), from, limit)
+	if err != nil {
+		writeServiceError(w, r, err)
+		return
+	}
+	resp := hashesResponse{Hashes: append([]string{}, hashes...)}
+	if len(hashes) == limit {
+		next := from + uint64(limit)
+		resp.NextFrom = &next
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {

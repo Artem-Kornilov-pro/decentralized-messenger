@@ -50,6 +50,22 @@ export function message(page: Page, text: string) {
   return page.getByRole('listitem').filter({ hasText: text })
 }
 
+/** Makes the server dishonest: `alter` changes its answers to matching requests
+ * on their way to the page. */
+export async function tamper(
+  page: Page,
+  url: RegExp,
+  alter: (body: any, params: URLSearchParams) => void,
+) {
+  await page.route(url, async (route) => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response }) // e.g. rate-limited
+    const body = await response.json()
+    alter(body, new URL(route.request().url()).searchParams)
+    await route.fulfill({ response, json: body })
+  })
+}
+
 async function toggleKeyPanel(page: Page) {
   await page.getByText('End-to-end encryption:').click()
 }

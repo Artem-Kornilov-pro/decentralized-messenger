@@ -23,11 +23,25 @@ const (
 	ContentTypeText = "text/plain"
 )
 
-// CurrentSchemaVersion is the message schema version produced by this build.
-// It is bound into the signing payload so a verifier always knows exactly which
-// canonical format a signature covers; future format changes bump this constant
-// without invalidating signatures over older versions.
-const CurrentSchemaVersion = 1
+// Message schema versions. The version is part of the signing payload, so a
+// verifier always knows which canonical format a signature covers and old
+// messages stay valid when the format changes.
+const (
+	// SchemaV1 is the original format.
+	SchemaV1 = 1
+	// SchemaV2 also signs Seen, the last entry the author had read.
+	SchemaV2 = 2
+
+	// CurrentSchemaVersion is the version this build produces.
+	CurrentSchemaVersion = SchemaV2
+)
+
+// EntryRef points at one entry of a log. An entry's hash covers everything
+// before it, so a reference vouches for the whole history up to that point.
+type EntryRef struct {
+	Sequence  uint64 `json:"sequence"`
+	EntryHash string `json:"entry_hash"`
+}
 
 // SignedMessage is a chat message authenticated by the sender's Ed25519 key.
 //
@@ -47,8 +61,12 @@ type SignedMessage struct {
 	Filename      string    `json:"filename,omitempty"`
 	Encrypted     bool      `json:"encrypted"`
 	Timestamp     time.Time `json:"timestamp"`
-	PublicKey     []byte    `json:"public_key"`
-	Signature     []byte    `json:"signature"`
+	// Seen is the last entry the author had read when writing the message, or
+	// nil if they had read none. By signing it, every author vouches for the
+	// history they replied to, so a server cannot drop part of it unnoticed.
+	Seen      *EntryRef `json:"seen,omitempty"`
+	PublicKey []byte    `json:"public_key"`
+	Signature []byte    `json:"signature"`
 }
 
 // NewMessage builds an unsigned SignedMessage ready for the caller to sign
@@ -97,6 +115,13 @@ func (m SignedMessage) SigningPayload() []byte {
 		"encrypted":      encrypted,
 		"timestamp":      m.Timestamp.UTC().Format(time.RFC3339Nano),
 		"public_key":     base64.StdEncoding.EncodeToString(m.PublicKey),
+	}
+	if m.SchemaVersion >= SchemaV2 {
+		payload["seen_sequence"], payload["seen_hash"] = "", ""
+		if m.Seen != nil {
+			payload["seen_sequence"] = strconv.FormatUint(m.Seen.Sequence, 10)
+			payload["seen_hash"] = m.Seen.EntryHash
+		}
 	}
 	// json.Marshal of a map sorts keys lexicographically, giving us a stable
 	// canonical form without insignificant whitespace.

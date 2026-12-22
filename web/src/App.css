@@ -209,6 +209,25 @@
   font-size: 0.875rem;
 }
 
+.history-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+}
+
+.history-alert p {
+  flex: 1 1 20rem;
+  margin: 0;
+}
+
+.history-alert strong {
+  color: var(--danger);
+}
+
 .message-list {
   flex: 1;
   min-height: 8rem;

@@ -51,6 +51,44 @@
       },
       "prev_hash": "8967180095e1876965b3faf0cb91dc3f3a4088e7ad0f463def5d371d50acd4cc",
       "entry_hash": "d684dfd05c9a2a78e40b21516c33389c8ac3ccecf5cbf5ecba0e9fd4ba13cead"
+    },
+    {
+      "sequence": 3,
+      "message": {
+        "schema_version": 2,
+        "message_id": "message-3",
+        "chat_id": "демо/chat",
+        "sender_id": "bob",
+        "content": "c2VlbiBub3RoaW5n",
+        "content_type": "text/plain",
+        "encrypted": false,
+        "timestamp": "2026-01-02T03:04:05.36Z",
+        "public_key": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+        "signature": "HygR0YBUECUpuNETMiCj5VNlc5QMO/fLekSQtzJuMCOPgFblB34T9ZK5+ht286L78ngPWIfu4KUqfLyt3UFjBA=="
+      },
+      "prev_hash": "d684dfd05c9a2a78e40b21516c33389c8ac3ccecf5cbf5ecba0e9fd4ba13cead",
+      "entry_hash": "0b6e8b8793d6a016028cef5872b684029549dc6620205909f2f51f94b8476213"
+    },
+    {
+      "sequence": 4,
+      "message": {
+        "schema_version": 2,
+        "message_id": "message-4",
+        "chat_id": "демо/chat",
+        "sender_id": "bob",
+        "content": "c2VlbiAjMg==",
+        "content_type": "text/plain",
+        "encrypted": false,
+        "timestamp": "2026-01-02T03:04:05.48Z",
+        "seen": {
+          "sequence": 2,
+          "entry_hash": "d684dfd05c9a2a78e40b21516c33389c8ac3ccecf5cbf5ecba0e9fd4ba13cead"
+        },
+        "public_key": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+        "signature": "k0CKQiieflRy3qesDO6ph2WfewHFOW/VbdX6thoYXpDYcI1DCj0HOhJuOWR7FHQOT8rQdkPZ0dtxeSQJuGikCA=="
+      },
+      "prev_hash": "0b6e8b8793d6a016028cef5872b684029549dc6620205909f2f51f94b8476213",
+      "entry_hash": "c8b98990708ee0894c41d22f9cfb36cd0b9228875c7aa1bed7768c299783a9f1"
     }
   ],
   "merkle": {

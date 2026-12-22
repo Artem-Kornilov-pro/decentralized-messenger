@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { fetchHistory, fetchTail, sendPhoto, sendText, sendVideo } from '../api/client'
+import {
+  ApiRequestError,
+  fetchEntryHash,
+  fetchHistory,
+  fetchTail,
+  sendPhoto,
+  sendText,
+  sendVideo,
+} from '../api/client'
 import { openStream } from '../api/stream'
-import type { LogEntry } from '../api/types'
+import type { EntryRef, LogEntry } from '../api/types'
 import { encrypt } from '../crypto/aesgcm'
 import { sign } from '../crypto/ed25519'
 import {
@@ -13,6 +21,8 @@ import {
 } from '../crypto/signedMessage'
 import { useTranslation } from '../i18n/LanguageContext'
 import type { Identity } from '../identity/types'
+import { loadCheckpoint, saveCheckpoint } from './checkpoint'
+import type { HistoryProblem } from './HistoryAlert'
 
 const PAGE_SIZE = 50
 
@@ -43,6 +53,10 @@ function merge(current: LogEntry[], incoming: LogEntry[]): LogEntry[] {
 interface Session {
   cancelled: boolean
   next: number | null
+  /** The last entry read, now or on an earlier visit. */
+  lastRead: EntryRef | null
+  /** Set until the server has shown that it still has `lastRead`. */
+  mustCompare: boolean
   syncing: boolean
   syncAgain: boolean
 }
@@ -55,11 +69,22 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
   const [loaded, setLoaded] = useState(false)
   const [connection, setConnection] = useState<ConnectionState>('connecting')
   const [error, setError] = useState<string | null>(null)
+  const [historyProblem, setHistoryProblem] = useState<HistoryProblem | null>(null)
   const sessionRef = useRef<Session | null>(null)
   const { t } = useTranslation()
 
+  const markRead = useCallback(
+    (session: Session, entry: LogEntry) => {
+      session.next = entry.sequence + 1
+      session.lastRead = { sequence: entry.sequence, entry_hash: entry.entry_hash }
+      saveCheckpoint(chatId, session.lastRead)
+    },
+    [chatId],
+  )
+
   // Loads everything from `next` to the tip. Calls that arrive while one is
-  // running are folded into a single follow-up pass.
+  // running are folded into a single follow-up pass. Stops as soon as the server
+  // turns out to have lost or changed something already read.
   const sync = useCallback(
     async (session: Session) => {
       if (session.syncing) {
@@ -70,6 +95,16 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
       try {
         do {
           session.syncAgain = false
+          if (session.mustCompare && session.lastRead) {
+            const hash = await fetchEntryHash(chatId, session.lastRead.sequence)
+            if (session.cancelled) return
+            if (hash !== session.lastRead.entry_hash) {
+              setHistoryProblem(hash === null ? 'missing' : 'rewritten')
+              setError(null)
+              return
+            }
+          }
+          session.mustCompare = false
           let more = true
           while (more) {
             const page =
@@ -77,9 +112,9 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
                 ? await fetchTail(chatId, PAGE_SIZE)
                 : await fetchHistory(chatId, session.next, PAGE_SIZE)
             if (session.cancelled) return
-            session.next = page.messages.at(-1)
-              ? page.messages[page.messages.length - 1].sequence + 1
-              : (session.next ?? 0)
+            const last = page.messages.at(-1)
+            if (last) markRead(session, last)
+            else session.next ??= 0
             setMessages((prev) => merge(prev, page.messages))
             more = page.next_from !== null
           }
@@ -92,11 +127,18 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
         session.syncing = false
       }
     },
-    [chatId],
+    [chatId, markRead],
   )
 
   useEffect(() => {
-    const session: Session = { cancelled: false, next: null, syncing: false, syncAgain: false }
+    const session: Session = {
+      cancelled: false,
+      next: null,
+      lastRead: loadCheckpoint(chatId),
+      mustCompare: true,
+      syncing: false,
+      syncAgain: false,
+    }
     sessionRef.current = session
 
     // oxlint-disable-next-line react/set-state-in-effect -- sync sets state only after a response
@@ -106,6 +148,7 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
       // starts after onOpen cannot miss anything.
       onOpen: () => {
         setConnection('live')
+        session.mustCompare = true // the server may have restarted without its data
         void sync(session)
       },
       onDisconnect: () => setConnection('reconnecting'),
@@ -117,6 +160,19 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
       session.cancelled = true
       close()
     }
+  }, [chatId, sync])
+
+  /** Forgets what was read before and starts over with the server's version. */
+  const acceptHistory = useCallback(() => {
+    const session = sessionRef.current
+    if (!session) return
+    session.next = null
+    session.lastRead = null
+    saveCheckpoint(chatId, null)
+    setHistoryProblem(null)
+    setMessages([])
+    setLoaded(false)
+    void sync(session)
   }, [chatId, sync])
 
   const firstSequence = messages[0]?.sequence ?? 0
@@ -158,13 +214,14 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
           contentType,
           filename,
           contentKey !== null,
+          session?.lastRead ?? null,
         )
         const signature = await sign(signingPayload(msg), identity.secretKey)
         const entry = await post(chatId, toWireFormat(msg, signature))
         if (session && !session.cancelled) {
           setError(null)
           if (entry.sequence === session.next) {
-            session.next = entry.sequence + 1
+            markRead(session, entry)
             setMessages((prev) => merge(prev, [entry]))
           } else {
             void sync(session) // others wrote in between; load those too
@@ -173,10 +230,14 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
         return true
       } catch (err) {
         setError(errorMessage(err))
+        if (session && err instanceof ApiRequestError && err.status === 409) {
+          session.mustCompare = true // the server does not know what we have read
+          void sync(session)
+        }
         return false
       }
     },
-    [chatId, identity, contentKey, sync],
+    [chatId, identity, contentKey, markRead, sync],
   )
 
   const send = useCallback(
@@ -218,6 +279,8 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
     loaded,
     connection,
     error,
+    historyProblem,
+    acceptHistory,
     hasEarlier: firstSequence > 0,
     loadEarlier,
     send,

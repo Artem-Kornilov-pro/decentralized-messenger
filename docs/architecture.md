@@ -24,8 +24,9 @@ entry_hash     = SHA-256("<sequence>:<prev_hash>:<message_digest>")
 
 The first entry uses 64 zeros as `prev_hash`. The signing payload is JSON with
 sorted keys and includes the schema version, message ID, chat ID, sender, public
-key, content, content type, filename, encryption flag and timestamp. Changing
-any of them breaks the signature.
+key, content, content type, filename, encryption flag, timestamp and, since
+schema version 2, the last entry the author had read. Changing any of them
+breaks the signature.
 
 ```
 entry 0 ──► entry 1 ──► … ──► entry 99 ──► entry 100 ──► …
@@ -36,6 +37,34 @@ entry 0 ──► entry 1 ──► … ──► entry 99 ──► entry 100 �
 Every 100 entries are sealed in a snapshot with the Merkle root of their hashes.
 A single message can then be proved to belong to the snapshot with about seven
 hashes instead of the whole range.
+
+## Detecting omission
+
+A hash chain shows that entries fit together, not that all of them are there:
+whoever controls the database can drop a message and recompute every hash after
+it. Two mechanisms make this visible.
+
+**References signed by authors.** Every message names the last entry its author
+had read (`seen`: sequence and hash). The hash of an entry depends on everything
+before it, so the reference vouches for that whole part of the log. To hide a
+message, the server would also have to drop every later message by anyone who
+had read it.
+
+```
+#0 ◄── #1 ◄── #2 ◄── #3          hash chain, computed by the server
+        ▲             │
+        └── seen ─────┘          signed by the author of #3
+```
+
+A node refuses a message that refers to an entry it does not have. The browser
+checks references whenever both entries are loaded, and all of them during
+**Verify whole chat**.
+
+**A checkpoint in the browser.** The browser stores the position and hash of the
+last entry it has read. Each time it opens a chat or reconnects, it asks the node
+for the hash at that position. If the entry is gone or different, the chat is
+paused with a warning until the user decides to continue. This also happens when
+an in-memory node restarts.
 
 ## Sending a message
 

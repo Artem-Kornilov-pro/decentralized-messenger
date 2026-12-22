@@ -28,6 +28,7 @@ export const en = {
   'chatView.attachTitleNoKey': 'Set an encryption key first: photos and videos are always encrypted',
   'chatView.unreadable': '(unreadable)',
   'chatView.statusReconnecting': 'Reconnecting…',
+  'chatView.statusPaused': 'Paused',
   'chatView.loadEarlier': 'Load earlier messages',
   'chatView.empty': 'No messages yet. Write the first one.',
   'chatView.sending': 'Sending…',
@@ -61,6 +62,9 @@ export const en = {
   'verify.failure.hash': 'content was altered',
   'verify.failure.signature': 'invalid signature',
   'verify.failure.chain': 'breaks the hash chain',
+  'verify.failure.history': 'its author had read messages that are no longer here',
+  'verify.failure.missing': 'you have read up to here, but the server no longer has it',
+  'verify.failure.rewritten': 'differs from what you have already read',
   'verify.proofInvalid': 'proof is invalid',
 
   'chatVerify.button': 'Verify whole chat',
@@ -68,6 +72,11 @@ export const en = {
   'chatVerify.checking': 'Verifying…',
   'chatVerify.valid': 'all {{entries}} messages are authentic',
   'chatVerify.invalid': 'message #{{sequence}}: {{reason}}',
+
+  'history.missing': 'The server no longer has messages you have already read.',
+  'history.rewritten': 'The server changed messages you have already read.',
+  'history.explain': 'It may have lost its data, or someone is hiding part of the conversation. If you did not expect this, ask the other participants through another channel.',
+  'history.accept': 'Continue with the server’s version',
 
   'media.noKey': 'Encrypted media — set the encryption key to view it',
   'media.error': "Couldn't decrypt this media",
@@ -113,6 +122,7 @@ export const ru: Record<TranslationKey, string> = {
   'chatView.attachTitleNoKey': 'Сначала задайте ключ шифрования: фото и видео всегда шифруются',
   'chatView.unreadable': '(не удалось прочитать)',
   'chatView.statusReconnecting': 'Переподключение…',
+  'chatView.statusPaused': 'Приостановлено',
   'chatView.loadEarlier': 'Загрузить более ранние сообщения',
   'chatView.empty': 'Сообщений пока нет. Напишите первое.',
   'chatView.sending': 'Отправка…',
@@ -146,6 +156,9 @@ export const ru: Record<TranslationKey, string> = {
   'verify.failure.hash': 'содержимое изменено',
   'verify.failure.signature': 'неверная подпись',
   'verify.failure.chain': 'нарушает цепочку хешей',
+  'verify.failure.history': 'автор видел сообщения, которых здесь больше нет',
+  'verify.failure.missing': 'вы уже читали до этого места, но на сервере его больше нет',
+  'verify.failure.rewritten': 'отличается от того, что вы уже читали',
   'verify.proofInvalid': 'доказательство неверно',
 
   'chatVerify.button': 'Проверить весь чат',
@@ -153,6 +166,11 @@ export const ru: Record<TranslationKey, string> = {
   'chatVerify.checking': 'Проверяем…',
   'chatVerify.valid': 'подлинных сообщений: {{entries}}, нарушений нет',
   'chatVerify.invalid': 'сообщение №{{sequence}}: {{reason}}',
+
+  'history.missing': 'На сервере больше нет сообщений, которые вы уже читали.',
+  'history.rewritten': 'Сервер изменил сообщения, которые вы уже читали.',
+  'history.explain': 'Возможно, он потерял данные, а возможно, кто-то скрывает часть переписки. Если вы этого не ждали, спросите собеседников по другому каналу.',
+  'history.accept': 'Продолжить с версией сервера',
 
   'media.noKey': 'Зашифрованное медиа — задайте ключ шифрования, чтобы посмотреть',
   'media.error': 'Не удалось расшифровать медиа',

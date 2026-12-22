@@ -2,6 +2,7 @@ package chatlog
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -417,5 +418,68 @@ func TestVerifyDetectsTamper(t *testing.T) {
 	}
 	if res, err := lg.Verify("c1"); err != nil || res.Valid || res.Reason == "" {
 		t.Fatalf("tampering not detected: %+v, %v", res, err)
+	}
+}
+
+// reply appends a message whose author has seen the given entry.
+func reply(t *testing.T, lg *Log, text string, seen models.LogEntry) (models.LogEntry, error) {
+	t.Helper()
+	priv, pub, _ := crypto.GenerateKeyPair()
+	msg := newSignedMessage(t, "c1", text, priv, pub)
+	msg.Seen = &models.EntryRef{Sequence: seen.Sequence, EntryHash: seen.EntryHash}
+	return lg.Append(crypto.SignMessage(msg, priv))
+}
+
+func TestAppendRejectsUnknownHistory(t *testing.T) {
+	lg := New(storage.NewInMemoryStorage())
+	appendN(t, lg, "c1", 1)
+	first, _ := lg.Entry("c1", 0)
+	if _, err := reply(t, lg, "ok", first); err != nil {
+		t.Fatal(err)
+	}
+
+	missing := first
+	missing.Sequence = 7
+	altered := first
+	altered.EntryHash = models.GenesisHash
+	for name, seen := range map[string]models.LogEntry{"missing entry": missing, "different entry": altered} {
+		if _, err := reply(t, lg, name, seen); !errors.Is(err, ErrUnknownHistory) {
+			t.Fatalf("%s: want ErrUnknownHistory, got %v", name, err)
+		}
+	}
+}
+
+// A database owner can remove a message and recompute every hash after it. The
+// hash chain alone cannot tell, but the authors who replied to it can.
+func TestVerifyDetectsDroppedMessage(t *testing.T) {
+	original := New(storage.NewInMemoryStorage())
+	appendN(t, original, "c1", 2)
+	dropped, _ := original.Entry("c1", 1)
+	if _, err := reply(t, original, "reply", dropped); err != nil {
+		t.Fatal(err)
+	}
+
+	store := storage.NewInMemoryStorage()
+	prev := models.GenesisHash
+	for i, from := range []uint64{0, 2} { // everything except entry 1
+		e, err := original.Entry("c1", from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Sequence, e.PrevHash = uint64(i), prev
+		e.EntryHash = e.ComputeHash()
+		prev = e.EntryHash
+		if err := store.AppendEntry("c1", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const reason = "a different history"
+	forged := New(store)
+	if res, err := forged.Verify("c1"); err != nil || res.Valid || !strings.Contains(res.Reason, reason) {
+		t.Fatalf("Verify missed the dropped message: %+v, %v", res, err)
+	}
+	if res, err := forged.VerifyEntry("c1", 1); err != nil || res.Valid || !strings.Contains(res.Reason, reason) {
+		t.Fatalf("VerifyEntry missed the dropped message: %+v, %v", res, err)
 	}
 }

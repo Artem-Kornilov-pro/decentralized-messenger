@@ -15,6 +15,7 @@ function fixedPublicKey(): Uint8Array {
 describe('signingPayload', () => {
   it('matches Go for plain ASCII fields', () => {
     const m: UnsignedMessage = {
+      seen: null,
       schemaVersion: 1,
       messageId: '0123456789abcdef0123456789abcdef',
       chatId: 'demo',
@@ -34,6 +35,7 @@ describe('signingPayload', () => {
 
   it('matches Go HTML-escaping of <, >, &, ", \\\\ in sender_id and filename', () => {
     const m: UnsignedMessage = {
+      seen: null,
       schemaVersion: 1,
       messageId: '0123456789abcdef0123456789abcdef',
       chatId: 'demo',
@@ -53,6 +55,7 @@ describe('signingPayload', () => {
 
   it('matches Go for non-ASCII (passed through as raw UTF-8, unescaped)', () => {
     const m: UnsignedMessage = {
+      seen: null,
       schemaVersion: 1,
       messageId: '0123456789abcdef0123456789abcdef',
       chatId: 'demo',
