@@ -7,6 +7,7 @@ verifies everything in the browser; the server is treated as untrusted.
 npm install
 npm run dev     # http://localhost:5173, expects a node on :8080
 npm test
+npm run test:e2e  # browser tests; run `npx playwright install chromium` once
 npm run lint
 npm run build
 ```

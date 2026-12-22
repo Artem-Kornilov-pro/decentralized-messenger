@@ -85,6 +85,10 @@ web-dev: ## Run the frontend dev server on :5173 against a node on :8080
 web-check: ## Lint, test and build the frontend
 	cd web && npm ci && npm run lint && npm test && npm run build
 
+.PHONY: test-e2e
+test-e2e: ## Run the browser tests against an in-memory node
+	cd web && npm ci && npx playwright install chromium && npm run test:e2e
+
 .PHONY: audit
 audit: ## Check dependencies for known vulnerabilities
 	go run golang.org/x/vuln/cmd/govulncheck@latest $(PKG)

@@ -1,5 +1,7 @@
 node_modules
 dist
+e2e
+test-results
 *.local
 Dockerfile
 README.md

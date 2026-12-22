@@ -97,10 +97,21 @@ jobs:
       - name: Start the whole stack
         run: docker compose up -d --build --wait --wait-timeout 300
 
-      - name: Check the UI and the API behind it
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Browser tests
+        working-directory: web
+        env:
+          E2E_BASE_URL: http://localhost:8000
         run: |
-          curl -fsS http://localhost:8000/ | grep -q '<div id="root">'
-          curl -fsS http://localhost:8000/chats/smoke/verify | grep -q '"valid":true'
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:e2e
 
       - name: Show logs
         if: failure()

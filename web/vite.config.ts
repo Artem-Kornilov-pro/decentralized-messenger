@@ -21,6 +21,7 @@ export default defineConfig({
   // realm, which breaks @noble/ed25519's instanceof checks if applied
   // globally.
   test: {
+    include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['./src/setupTests.ts'],
   },
 })
