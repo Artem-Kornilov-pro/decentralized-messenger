@@ -14,6 +14,7 @@ import (
 
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/chatlog"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/crypto"
+	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/mirror"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/models"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/ratelimit"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/service"
@@ -55,6 +56,7 @@ type Server struct {
 	svc            *service.Messenger
 	limiter        *ratelimit.Limiter
 	trustedProxies []netip.Prefix
+	mirror         *mirror.Mirror
 }
 
 // Option configures a Server.
@@ -73,6 +75,12 @@ func WithTrustedProxies(prefixes []netip.Prefix) Option {
 	return func(s *Server) { s.trustedProxies = prefixes }
 }
 
+// WithMirror makes the server follow another node: it reads from its own copy of
+// the chats and forwards new messages.
+func WithMirror(m *mirror.Mirror) Option {
+	return func(s *Server) { s.mirror = m }
+}
+
 // NewServer returns an HTTP server for the given service.
 func NewServer(svc *service.Messenger, opts ...Option) *Server {
 	s := &Server{svc: svc}
@@ -88,16 +96,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("POST /keys", s.handleGenerateKeys)
 	mux.HandleFunc("POST /keys/content", s.handleGenerateContentKey)
-	mux.HandleFunc("POST /chats/{chatID}/messages", s.handleSubmit(s.svc.SubmitText))
-	mux.HandleFunc("GET /chats/{chatID}/messages", s.handleHistory)
-	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}", s.handleMessage)
-	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}/proof", s.handleProof)
-	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}/verify", s.handleVerifyMessage)
-	mux.HandleFunc("POST /chats/{chatID}/photos", s.handleSubmit(s.svc.SubmitPhoto))
-	mux.HandleFunc("POST /chats/{chatID}/videos", s.handleSubmit(s.svc.SubmitVideo))
-	mux.HandleFunc("GET /chats/{chatID}/verify", s.handleVerify)
-	mux.HandleFunc("GET /chats/{chatID}/hashes", s.handleHashes)
-	mux.HandleFunc("GET /chats/{chatID}/sync", s.handleSync)
+	mux.HandleFunc("POST /chats/{chatID}/messages", s.submitHandler("messages", s.svc.SubmitText))
+	mux.HandleFunc("POST /chats/{chatID}/photos", s.submitHandler("photos", s.svc.SubmitPhoto))
+	mux.HandleFunc("POST /chats/{chatID}/videos", s.submitHandler("videos", s.svc.SubmitVideo))
+	mux.HandleFunc("GET /chats/{chatID}/messages", s.refreshed(s.handleHistory))
+	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}", s.refreshed(s.handleMessage))
+	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}/proof", s.refreshed(s.handleProof))
+	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}/verify", s.refreshed(s.handleVerifyMessage))
+	mux.HandleFunc("GET /chats/{chatID}/verify", s.refreshed(s.handleVerify))
+	mux.HandleFunc("GET /chats/{chatID}/hashes", s.refreshed(s.handleHashes))
+	mux.HandleFunc("GET /chats/{chatID}/sync", s.refreshed(s.handleSync))
 	mux.HandleFunc("GET /chats/{chatID}/ws", s.handleStream)
 
 	var h http.Handler = mux
@@ -109,6 +117,45 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// refreshed makes a mirror update its copy of the chat before reading it.
+func (s *Server) refreshed(next http.HandlerFunc) http.HandlerFunc {
+	if s.mirror == nil {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.mirror.Refresh(r.Context(), r.PathValue("chatID"))
+		next(w, r)
+	}
+}
+
+// submitHandler stores new messages on this node, or forwards them if this node
+// is a mirror.
+func (s *Server) submitHandler(resource string, submit submitFunc) http.HandlerFunc {
+	if s.mirror == nil {
+		return s.handleSubmit(submit)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		resp, err := s.mirror.Forward(r.Context(), r.PathValue("chatID"), resource, s.clientIP(r), r.Body)
+		var tooLarge *http.MaxBytesError
+		switch {
+		case errors.As(err, &tooLarge):
+			writeError(w, http.StatusRequestEntityTooLarge, "request body is too large")
+		case errors.Is(err, mirror.ErrDiverged):
+			writeError(w, http.StatusConflict, err.Error()+", so it does not accept new messages")
+		case err != nil:
+			slog.Warn("could not forward a message", "error", err)
+			writeError(w, http.StatusServiceUnavailable, "the main node is unreachable; this mirror is read-only until it returns")
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			if resp.RetryAfter != "" {
+				w.Header().Set("Retry-After", resp.RetryAfter)
+			}
+			w.WriteHeader(resp.Status)
+			_, _ = w.Write(resp.Body)
+		}
+	}
 }
 
 // submitFunc is one of the service's Submit methods.
@@ -355,6 +402,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
+	if s.mirror != nil {
+		defer s.mirror.Follow(chatID)()
+	}
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {

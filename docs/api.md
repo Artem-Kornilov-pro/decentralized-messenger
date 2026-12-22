@@ -315,11 +315,18 @@ Errors are returned as `{"error": "message"}` with an appropriate status code:
 |--------|---------|
 | `400 Bad Request` | Malformed body or query parameter |
 | `404 Not Found` | Message does not exist |
-| `409 Conflict` | The message is already in the log, it refers to an entry the node does not have, or no snapshot covers it yet |
+| `409 Conflict` | The message is already in the log, it refers to an entry the node does not have, no snapshot covers it yet, or this node is a mirror whose origin has rewritten the chat |
 | `413 Content Too Large` | The text, photo, video or request body exceeds its limit |
 | `422 Unprocessable Entity` | Invalid signature, unsupported schema version, malformed metadata, wrong content type |
 | `429 Too Many Requests` | Client IP exceeded its rate limit; see `Retry-After` |
 | `500 Internal Server Error` | Unexpected server failure |
+| `503 Service Unavailable` | This node is a mirror and cannot reach its origin to store the message |
+
+## Mirrors
+
+A mirror (`MIRROR_OF`) serves the same API. Reads come from its own copy, which is
+compared with the origin at most once a second. New messages are forwarded, so the
+answers to `POST` requests are those of the origin.
 
 ## Rate limiting
 

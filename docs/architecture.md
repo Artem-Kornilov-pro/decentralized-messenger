@@ -91,9 +91,40 @@ sequenceDiagram
 WebSocket events only say that something changed. The browser always fetches the
 entry over HTTP and verifies it before display.
 
-## Several nodes
+## Mirrors
 
-Nodes can serve the same chat over one ScyllaDB cluster. An append is a
+A mirror is a node with its own storage that follows another node, the origin.
+
+```mermaid
+sequenceDiagram
+  participant R as Reader on the mirror
+  participant M as Mirror
+  participant O as Origin
+  R->>M: open chat
+  M->>O: hash of my last entry, and the next one?
+  O-->>M: hashes
+  M->>O: missing entries
+  M->>M: check signatures, hashes, order; store
+  M-->>R: entries from the mirror's own copy
+  R->>M: POST message
+  M->>O: forward
+  O-->>M: 201, log entry
+  M->>M: copy the entry
+  M-->>R: 201, log entry
+```
+
+- **Which chats.** A chat ID gives access to the chat, so the origin does not
+  list them. A mirror copies a chat once one of its users opens it, and follows
+  the origin's WebSocket for as long as somebody is watching.
+- **Order.** Only the origin appends, so there is one order and nothing to merge.
+- **Trust.** The mirror checks every entry like a new message and never replaces
+  one it has. If the origin's history no longer matches, the mirror keeps its
+  copy, stops following that chat and refuses new messages for it.
+- **Snapshots.** The mirror seals its own. Equal entries give equal Merkle roots.
+
+## Several nodes on one database
+
+Nodes of one operator can serve the same chat over one ScyllaDB cluster. An append is a
 lightweight transaction on `(chat_id, sequence)`: one node wins a position, the
 others read the new tip and retry, so the chain never forks. RabbitMQ carries
 events between nodes, so a reader connected to one node sees messages sent
@@ -112,6 +143,7 @@ message in the log.
 |---------|-----------|
 | ScyllaDB or RabbitMQ is not ready at startup | The node keeps trying for two minutes, then exits |
 | RabbitMQ goes away | Messages are still stored, and events still reach clients of the same node. The node reconnects by itself. Events for other nodes are lost in the meantime, but their clients see the messages on the next fetch |
+| The origin of a mirror goes away | The mirror serves its copy and answers `503` to new messages. It asks again every five seconds while somebody reads, and catches up by itself |
 | Saving a snapshot fails | The message is unaffected; the range is sealed on the next proof request or at the next boundary |
 | A response is lost and the client retries | The message ID is already in the log, so the node answers `409` instead of storing it twice |
 | The browser loses its connection | It reconnects and fetches what it missed |
