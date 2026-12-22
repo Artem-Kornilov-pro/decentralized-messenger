@@ -67,7 +67,10 @@ export async function fetchHistory(
 ): Promise<HistoryResponse> {
   const params = new URLSearchParams({ from: String(from), limit: String(limit) })
   const resp = await fetch(`/chats/${encodeURIComponent(chatId)}/messages?${params}`)
-  return parseOrThrow<HistoryResponse>(resp)
+  const page = await parseOrThrow<HistoryResponse>(resp)
+  // A brand-new chat has no entries; older servers may send `null` here
+  // instead of `[]` (Go's zero value for a nil slice).
+  return { ...page, messages: page.messages ?? [] }
 }
 
 /** Verifies a single message: schema, entry hash, signature, and chain link. */

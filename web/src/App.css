@@ -77,6 +77,56 @@
   margin-bottom: 1rem;
 }
 
+.topbar-gate {
+  max-width: 420px;
+  margin: 1rem auto 0;
+  justify-content: flex-end;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.identity-badge {
+  font-weight: 600;
+}
+
+.language-switcher {
+  display: inline-flex;
+  border: 1px solid #d0d0d0;
+  border-radius: 0.3rem;
+  overflow: hidden;
+}
+
+.language-switcher button {
+  border: none;
+  border-radius: 0;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.8rem;
+  background: #fff;
+  color: #666;
+}
+
+.language-switcher button.active {
+  background: #2e5cb8;
+  color: #fff;
+  font-weight: 600;
+}
+
+.hint {
+  margin: 0.3rem 0 0;
+  font-size: 0.78rem;
+  color: #777;
+}
+
+.chat-list-title,
+.content-key-title {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
 .join-chat,
 .composer {
   display: flex;
