@@ -85,6 +85,11 @@ web-dev: ## Run the frontend dev server on :5173 against a node on :8080
 web-check: ## Lint, test and build the frontend
 	cd web && npm ci && npm run lint && npm test && npm run build
 
+.PHONY: audit
+audit: ## Check dependencies for known vulnerabilities
+	go run golang.org/x/vuln/cmd/govulncheck@latest $(PKG)
+	cd web && npm audit
+
 .PHONY: clean
 clean: ## Remove build artifacts
 	rm -rf $(BIN_DIR)

@@ -1,16 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { base64ToBytes } from '../crypto/base64'
 import { generateContentKey } from '../crypto/aesgcm'
 import { clearContentKey, loadContentKey, saveContentKey } from './contentKey'
 
+/** The encryption key of one chat. The chat must not change while the component
+ * is mounted; App remounts ChatView for every chat. */
 export function useContentKey(chatId: string) {
   const [contentKey, setContentKey] = useState<Uint8Array | null>(() => loadContentKey(chatId))
-
-  // Reload (don't carry a key from a previously joined chat) whenever the
-  // chat changes.
-  useEffect(() => {
-    setContentKey(loadContentKey(chatId))
-  }, [chatId])
 
   const generate = useCallback(() => {
     const key = generateContentKey()

@@ -51,7 +51,7 @@ deletes the data too.
 
 ### Without Docker
 
-You need Go 1.24+ and Node.js 22+. This keeps everything in memory, so messages
+You need Go 1.26+ and Node.js 22+. This keeps everything in memory, so messages
 are lost when the node stops.
 
 ```bash

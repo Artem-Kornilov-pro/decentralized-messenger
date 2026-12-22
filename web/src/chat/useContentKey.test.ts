@@ -58,27 +58,14 @@ describe('useContentKey', () => {
     expect(loadContentKey('c1')).toBeNull()
   })
 
-  it('reloads the key for the new chat when chatId changes', () => {
-    const key1 = new Uint8Array(32).fill(1)
-    const key2 = new Uint8Array(32).fill(2)
-    const { result, rerender } = renderHook(({ chatId }) => useContentKey(chatId), {
-      initialProps: { chatId: 'c1' },
-    })
-
+  it('keeps a separate key for every chat', () => {
+    const key = new Uint8Array(32).fill(1)
+    const { result } = renderHook(() => useContentKey('c1'))
     act(() => {
-      result.current.setFromBase64(btoa(String.fromCharCode(...key1)))
+      result.current.setFromBase64(btoa(String.fromCharCode(...key)))
     })
-    expect(result.current.contentKey).toEqual(key1)
 
-    rerender({ chatId: 'c2' })
-    expect(result.current.contentKey).toBeNull()
-
-    act(() => {
-      result.current.setFromBase64(btoa(String.fromCharCode(...key2)))
-    })
-    expect(result.current.contentKey).toEqual(key2)
-
-    rerender({ chatId: 'c1' })
-    expect(result.current.contentKey).toEqual(key1)
+    expect(renderHook(() => useContentKey('c2')).result.current.contentKey).toBeNull()
+    expect(renderHook(() => useContentKey('c1')).result.current.contentKey).toEqual(key)
   })
 })
