@@ -25,6 +25,7 @@ import (
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/cache"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/chatlog"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/crypto"
+	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/mirror"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/models"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/ratelimit"
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/service"
@@ -59,6 +60,7 @@ func main() {
 	rateLimitBurst := flag.Int("rate-limit-burst", 20, "burst size for the per-IP rate limiter")
 	healthcheck := flag.Bool("healthcheck", false, "probe the node running at -addr and exit 0 if it is healthy")
 	trustedProxies := flag.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "comma-separated IPs or CIDRs whose X-Forwarded-For header is trusted")
+	mirrorOf := flag.String("mirror-of", os.Getenv("MIRROR_OF"), "URL of a node to follow; this node then keeps its own copy of the chats its users open")
 	flag.Parse()
 	setUpLogging(os.Getenv("LOG_FORMAT"))
 
@@ -86,6 +88,14 @@ func main() {
 		fatal("invalid -trusted-proxies", err)
 	}
 	opts := []api.Option{api.WithTrustedProxies(proxies)}
+	if *mirrorOf != "" {
+		m, err := mirror.New(*mirrorOf, lg)
+		if err != nil {
+			fatal("invalid -mirror-of", err)
+		}
+		opts = append(opts, api.WithMirror(m))
+		slog.Info("mirroring another node", "origin", redactURL(*mirrorOf))
+	}
 	if *rateLimitRPS > 0 {
 		opts = append(opts, api.WithRateLimit(ratelimit.New(*rateLimitRPS, *rateLimitBurst, rateLimitIdleTimeout)))
 		slog.Info("rate limit enabled", "rps", *rateLimitRPS, "burst", *rateLimitBurst)

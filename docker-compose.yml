@@ -1,5 +1,6 @@
 # docker compose up --build                       app at http://localhost:8000
 # docker compose --profile monitoring up --build  plus Grafana at http://localhost:3000
+# docker compose --profile mirror up --build      plus a mirror node at http://localhost:8001
 #
 # Credentials here are for local use only, which is why every infrastructure
 # port is bound to the loopback interface.
@@ -27,7 +28,7 @@ services:
       SCYLLA_KEYSPACE: messenger
       REDIS_ADDR: redis:6379
       RABBITMQ_URL: amqp://messenger:messenger@rabbitmq:5672/
-      TRUSTED_PROXIES: 172.28.5.10
+      TRUSTED_PROXIES: 172.28.5.10,172.28.5.12 # web, messenger-mirror
       LOG_FORMAT: json
     depends_on:
       scylladb:
@@ -41,6 +42,48 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
+
+  # A second node that follows the first one but keeps its own copy of the chats.
+  # Here it gets its own keyspace; in real life it would have its own database
+  # and belong to somebody else.
+  messenger-mirror:
+    profiles: [mirror]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    environment:
+      MIRROR_OF: http://messenger:8080
+      SCYLLA_HOSTS: scylladb
+      SCYLLA_KEYSPACE: mirror
+      TRUSTED_PROXIES: 172.28.5.11
+      LOG_FORMAT: json
+    networks:
+      default:
+        ipv4_address: 172.28.5.12
+    depends_on:
+      scylladb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/messenger", "-healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  web-mirror:
+    profiles: [mirror]
+    build: ./web
+    environment:
+      API_UPSTREAM: messenger-mirror:8080
+    ports:
+      - "8001:8080"
+    networks:
+      default:
+        ipv4_address: 172.28.5.11
+    depends_on:
+      messenger-mirror:
+        condition: service_healthy
     restart: unless-stopped
 
   scylladb:

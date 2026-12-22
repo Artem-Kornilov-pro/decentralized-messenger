@@ -34,7 +34,10 @@ TypeScript.
 - **Encrypted backups** move an identity, its chats and contacts to another
   browser.
 - **Live updates** over WebSocket, with automatic reconnection.
-- **Several nodes** can serve the same chats at once without forking the log.
+- **Mirror nodes.** Anyone can run a node that keeps its own verified copy of
+  the chats its users open. The copy survives if the main node disappears, and a
+  mirror refuses history the main node has rewritten.
+- **Several nodes** can also share one database to serve the same chats at once.
 - **English and Russian** interface, light and dark theme, mobile layout.
 
 ## Quick start
@@ -83,6 +86,8 @@ flowchart LR
   N1 <-->|events| Q[[RabbitMQ]]
   Q <--> N2[Other nodes]
   N2 --> S
+  N1 <-->|HTTP, WebSocket| M[Mirror node]
+  M --> MS[(Its own database)]
 ```
 
 1. The browser encrypts the content, signs the ciphertext and sends the result.
@@ -120,8 +125,9 @@ This is a learning project and has not been audited. Its known limits:
   messages included. The key does not rotate, and there is no forward secrecy.
   Keys are kept unencrypted in the browser's local storage.
 - **Metadata is visible.** The server sees names, times, file names and sizes.
-- **Nodes share one database.** They trust the same ScyllaDB cluster rather than
-  replicating independently, so the trust is decentralized, not the storage.
+- **One node orders the messages.** Mirrors keep independent copies, but new
+  messages go through the main node, and there is no automatic failover. To take
+  over, restart a mirror without `MIRROR_OF`.
 
 Browsers offer the required cryptography only on `localhost` and over HTTPS, so
 put a TLS proxy in front before opening the app from another machine.
@@ -138,6 +144,7 @@ switches on one production adapter or option.
 | `SCYLLA_REPLICATION_FACTOR` | Replication factor for a new keyspace (default `1`) |
 | `REDIS_ADDR`, `REDIS_PASSWORD` | Redis for the snapshot cache |
 | `RABBITMQ_URL` | RabbitMQ for events between nodes |
+| `MIRROR_OF` | URL of a node to follow; makes this node its mirror |
 | `TRUSTED_PROXIES` | IPs or CIDRs whose `X-Forwarded-For` is believed |
 | `LOG_FORMAT` | `json` for structured logs, otherwise plain text |
 
@@ -145,11 +152,26 @@ switches on one production adapter or option.
 |------|---------|
 | `-addr` | Listen address (default `:8080`) |
 | `-rate-limit-rps`, `-rate-limit-burst` | Requests per client IP (default `5` per second, burst `20`); `0` requests per second turns the limit off |
-| `-trusted-proxies` | Same as `TRUSTED_PROXIES` |
+| `-mirror-of`, `-trusted-proxies` | Same as `MIRROR_OF` and `TRUSTED_PROXIES` |
 | `-healthcheck` | Probe a running node and exit, for container health checks |
 
 Behind a reverse proxy, set `TRUSTED_PROXIES` to its address. Otherwise all
 clients share one rate limit.
+
+## Running a mirror
+
+```bash
+docker compose --profile mirror up --build
+```
+
+This starts a second node at http://localhost:8001 that follows the first one and
+stores its own copy. Open an invitation link from port 8000 with the port changed
+to 8001, and the two sides talk through different nodes. Then stop the main node
+with `docker compose stop messenger`: the chat stays readable on the mirror.
+
+To mirror a node elsewhere, set `MIRROR_OF=https://its-address`. Its operator can
+add your mirror to `TRUSTED_PROXIES`, so that your users do not share one rate
+limit.
 
 ## Monitoring
 
@@ -179,6 +201,7 @@ internal/
   crypto/           Ed25519 signatures, AES-256-GCM
   merkle/           Merkle roots and inclusion proofs
   chatlog/          append, verify, snapshot, sync
+  mirror/           copying chats from another node
   storage/          in-memory and ScyllaDB
   cache/            in-memory and Redis
   broker/           in-memory and RabbitMQ

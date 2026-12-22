@@ -95,7 +95,7 @@ jobs:
         run: make test-integration
 
       - name: Start the whole stack
-        run: docker compose up -d --build --wait --wait-timeout 300
+        run: docker compose --profile mirror up -d --build --wait --wait-timeout 300
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -108,6 +108,7 @@ jobs:
         working-directory: web
         env:
           E2E_BASE_URL: http://localhost:8000
+          E2E_MIRROR_URL: http://localhost:8001
         run: |
           npm ci
           npx playwright install --with-deps chromium
@@ -115,4 +116,4 @@ jobs:
 
       - name: Show logs
         if: failure()
-        run: docker compose logs --tail 100
+        run: docker compose --profile mirror logs --tail 100

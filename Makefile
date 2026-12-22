@@ -69,13 +69,17 @@ compose-up: ## Start the app on :8000 with ScyllaDB, Redis and RabbitMQ
 compose-monitoring: ## Same, plus Grafana on :3000
 	docker compose --profile monitoring up --build
 
+.PHONY: compose-mirror
+compose-mirror: ## Same, plus a mirror node on :8001
+	docker compose --profile mirror up --build
+
 .PHONY: compose-down
 compose-down: ## Stop the stack, keeping its data
-	docker compose --profile monitoring down
+	docker compose --profile monitoring --profile mirror down
 
 .PHONY: compose-clean
 compose-clean: ## Stop the stack and delete its data
-	docker compose --profile monitoring down -v
+	docker compose --profile monitoring --profile mirror down -v
 
 .PHONY: web-dev
 web-dev: ## Run the frontend dev server on :5173 against a node on :8080

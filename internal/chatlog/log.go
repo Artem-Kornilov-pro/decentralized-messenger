@@ -34,6 +34,10 @@ var ErrDuplicateMessage = errors.New("chatlog: message is already in the log")
 // this node does not have: either the message is wrong or this node lost history.
 var ErrUnknownHistory = errors.New("chatlog: message refers to history this node does not have")
 
+// ErrConflictingEntry is returned by Replicate when an entry is damaged or
+// contradicts the entries this node already has.
+var ErrConflictingEntry = errors.New("chatlog: entry does not fit this node's copy of the log")
+
 const (
 	// maxAppendAttempts bounds retries when other nodes append to the same chat
 	// concurrently and win the race for a sequence number.
@@ -87,25 +91,9 @@ func (l *Log) chatLock(chatID string) *sync.Mutex {
 // hash, and seals a Merkle snapshot when the window fills. It returns the
 // stored entry.
 func (l *Log) Append(msg models.SignedMessage) (models.LogEntry, error) {
-	if !supportedVersion(msg.SchemaVersion) {
-		return models.LogEntry{}, ErrUnsupportedVersion
-	}
-	if err := msg.Validate(); err != nil {
-		return models.LogEntry{}, err
-	}
-	if !crypto.VerifyMessage(msg) {
-		return models.LogEntry{}, ErrInvalidSignature
-	}
-
 	// Entries never change, so this can be checked before taking the lock.
-	if seen := msg.Seen; seen != nil {
-		hash, err := l.entryHash(msg.ChatID, seen.Sequence)
-		if err != nil {
-			return models.LogEntry{}, fmt.Errorf("look up seen entry: %w", err)
-		}
-		if hash != seen.EntryHash {
-			return models.LogEntry{}, ErrUnknownHistory
-		}
+	if err := l.checkMessage(msg); err != nil {
+		return models.LogEntry{}, err
 	}
 
 	lock := l.chatLock(msg.ChatID)
@@ -117,21 +105,111 @@ func (l *Log) Append(msg models.SignedMessage) (models.LogEntry, error) {
 		return models.LogEntry{}, err
 	}
 
+	l.entryAppended(entry)
+	return entry, nil
+}
+
+// Replicate stores an entry copied from another node exactly as it is, after
+// checking it like a new message and making sure that it continues this node's
+// copy of the log. Entries that are already stored are skipped.
+func (l *Log) Replicate(chatID string, entry models.LogEntry) error {
+	msg := entry.Message
+	if msg.ChatID != chatID {
+		return fmt.Errorf("%w: it belongs to another chat", ErrConflictingEntry)
+	}
+	if err := l.checkMessage(msg); err != nil {
+		return err
+	}
+	if entry.ComputeHash() != entry.EntryHash {
+		return fmt.Errorf("%w: its hash does not match its content", ErrConflictingEntry)
+	}
+
+	lock := l.chatLock(chatID)
+	lock.Lock()
+	defer lock.Unlock()
+	for attempt := 1; ; attempt++ {
+		next, prevHash := uint64(0), models.GenesisHash
+		tip, err := l.store.Tip(chatID)
+		if err == nil {
+			next, prevHash = tip.Sequence+1, tip.EntryHash
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("read tip: %w", err)
+		}
+		if entry.Sequence < next {
+			hash, err := l.entryHash(chatID, entry.Sequence)
+			if err == nil && hash != entry.EntryHash {
+				err = fmt.Errorf("%w: its position is taken", ErrConflictingEntry)
+			}
+			return err
+		}
+		if entry.Sequence > next || entry.PrevHash != prevHash {
+			return fmt.Errorf("%w: it does not follow the last entry", ErrConflictingEntry)
+		}
+		if exists, err := l.store.HasMessage(chatID, msg.MessageID); err != nil {
+			return fmt.Errorf("look up message: %w", err)
+		} else if exists {
+			return ErrDuplicateMessage
+		}
+
+		err = l.store.AppendEntry(chatID, entry)
+		if err == nil {
+			l.entryAppended(entry)
+			return nil
+		}
+		// Another process may be copying the same chat into this database.
+		if !errors.Is(err, storage.ErrSequenceConflict) || attempt == maxAppendAttempts {
+			return fmt.Errorf("append: %w", err)
+		}
+	}
+}
+
+// checkMessage reports why a message cannot be part of its chat's log, looking
+// at everything except its position.
+func (l *Log) checkMessage(msg models.SignedMessage) error {
+	if !supportedVersion(msg.SchemaVersion) {
+		return ErrUnsupportedVersion
+	}
+	if err := msg.Validate(); err != nil {
+		return err
+	}
+	if !crypto.VerifyMessage(msg) {
+		return ErrInvalidSignature
+	}
+	if seen := msg.Seen; seen != nil {
+		hash, err := l.entryHash(msg.ChatID, seen.Sequence)
+		if err != nil {
+			return fmt.Errorf("look up seen entry: %w", err)
+		}
+		if hash != seen.EntryHash {
+			return ErrUnknownHistory
+		}
+	}
+	return nil
+}
+
+// entryAppended announces a stored entry and seals the snapshot it completes.
+// Caller must hold the chat lock.
+func (l *Log) entryAppended(entry models.LogEntry) {
+	chatID := entry.Message.ChatID
 	l.publish(broker.Event{
 		Kind:      broker.EntryAppended,
-		ChatID:    msg.ChatID,
+		ChatID:    chatID,
 		Sequence:  entry.Sequence,
 		EntryHash: entry.EntryHash,
 	})
-
 	if (entry.Sequence+1)%models.SnapshotInterval == 0 {
 		// The message is already stored, so a failure here must not be reported
 		// as a failed append. ProveInclusion seals missed snapshots on demand.
-		if err := l.sealSnapshots(msg.ChatID, entry.Sequence); err != nil {
+		if err := l.sealSnapshots(chatID, entry.Sequence); err != nil {
 			slog.Error("could not seal snapshot; it will be retried", "error", err)
 		}
 	}
-	return entry, nil
+}
+
+// Tip returns the position of the chat's last entry, or storage.ErrNotFound if
+// the chat is empty.
+func (l *Log) Tip(chatID string) (storage.Tip, error) {
+	return l.store.Tip(chatID)
 }
 
 // appendToTip chains msg to the current tip. The chat lock only covers this
