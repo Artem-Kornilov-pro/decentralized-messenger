@@ -160,12 +160,13 @@ full stack.
 |----------|--------|
 | `SCYLLA_HOSTS` | Comma-separated ScyllaDB hosts → ScyllaDB storage |
 | `SCYLLA_KEYSPACE` | Keyspace name (default `messenger`) |
+| `SCYLLA_REPLICATION_FACTOR` | Replication factor used when the node creates the keyspace (default `1`) |
 | `REDIS_ADDR` | `host:port` → Redis cache |
 | `REDIS_PASSWORD` | Redis auth (optional) |
 | `RABBITMQ_URL` | `amqp://…` → RabbitMQ broker |
 
-Before first use, apply the ScyllaDB schema (exported as `storage.Schema`) to
-your keyspace — it creates the immutable `log_entries` and `snapshots` tables.
+On startup the node waits up to two minutes for ScyllaDB and RabbitMQ to accept
+connections, then creates the keyspace and tables if they do not exist yet.
 
 ### Operational hardening
 

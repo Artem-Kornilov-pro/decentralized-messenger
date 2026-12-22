@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/gocql/gocql"
@@ -8,41 +10,45 @@ import (
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/models"
 )
 
-// Schema is the CQL required by the ScyllaDB adapter. Apply it once per cluster
-// before starting nodes. The keyspace name is the caller's responsibility.
+// schema is the CQL the adapter needs. It is idempotent and applied on every
+// start, so a node can boot against an empty cluster.
 //
 // Critical data is immutable: entries are inserted with IF NOT EXISTS and never
 // updated or deleted, satisfying the append-only guarantee at the storage tier.
-const Schema = `
-CREATE TABLE IF NOT EXISTS log_entries (
-    chat_id        text,
-    sequence       bigint,
-    schema_version int,
-    message_id     text,
-    sender_id    text,
-    content      blob,
-    content_type text,
-    filename     text,
-    encrypted    boolean,
-    ts           timestamp,
-    public_key   blob,
-    signature    blob,
-    prev_hash    text,
-    entry_hash   text,
-    PRIMARY KEY (chat_id, sequence)
-) WITH CLUSTERING ORDER BY (sequence ASC);
+var schema = []string{
+	`CREATE TABLE IF NOT EXISTS log_entries (
+	    chat_id        text,
+	    sequence       bigint,
+	    schema_version int,
+	    message_id     text,
+	    sender_id      text,
+	    content        blob,
+	    content_type   text,
+	    filename       text,
+	    encrypted      boolean,
+	    ts             timestamp,
+	    public_key     blob,
+	    signature      blob,
+	    prev_hash      text,
+	    entry_hash     text,
+	    PRIMARY KEY (chat_id, sequence)
+	) WITH CLUSTERING ORDER BY (sequence ASC)`,
 
-CREATE TABLE IF NOT EXISTS snapshots (
-    chat_id         text,
-    snapshot_index  bigint,
-    from_sequence   bigint,
-    to_sequence     bigint,
-    merkle_root     text,
-    last_entry_hash text,
-    created_at      timestamp,
-    PRIMARY KEY (chat_id, snapshot_index)
-) WITH CLUSTERING ORDER BY (snapshot_index ASC);
-`
+	`CREATE TABLE IF NOT EXISTS snapshots (
+	    chat_id         text,
+	    snapshot_index  bigint,
+	    from_sequence   bigint,
+	    to_sequence     bigint,
+	    merkle_root     text,
+	    last_entry_hash text,
+	    created_at      timestamp,
+	    PRIMARY KEY (chat_id, snapshot_index)
+	) WITH CLUSTERING ORDER BY (snapshot_index ASC)`,
+}
+
+// keyspaceName restricts keyspaces to plain identifiers: CQL cannot bind a
+// keyspace as a query parameter, so it is interpolated into the statement.
+var keyspaceName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,47}$`)
 
 // Scylla is a Storage backed by ScyllaDB (or Cassandra) via gocql.
 type Scylla struct {
@@ -52,18 +58,62 @@ type Scylla struct {
 // compile-time assertion that Scylla satisfies the Storage port.
 var _ Storage = (*Scylla)(nil)
 
-// NewScylla connects to the cluster at the given hosts and uses the given
-// keyspace. The keyspace and Schema must already exist.
-func NewScylla(keyspace string, hosts ...string) (*Scylla, error) {
-	cluster := gocql.NewCluster(hosts...)
-	cluster.Keyspace = keyspace
-	cluster.Consistency = gocql.Quorum
-	cluster.Timeout = 5 * time.Second
+// ScyllaConfig configures the ScyllaDB adapter.
+type ScyllaConfig struct {
+	Hosts    []string
+	Keyspace string
+	// ReplicationFactor applies only when the keyspace is created by this node;
+	// an existing keyspace keeps its own replication settings.
+	ReplicationFactor int
+}
+
+// NewScylla connects to the cluster, creates the keyspace and tables if they do
+// not exist yet, and returns a ready-to-use adapter.
+func NewScylla(cfg ScyllaConfig) (*Scylla, error) {
+	if !keyspaceName.MatchString(cfg.Keyspace) {
+		return nil, fmt.Errorf("invalid keyspace name %q", cfg.Keyspace)
+	}
+	if cfg.ReplicationFactor < 1 {
+		return nil, fmt.Errorf("replication factor must be at least 1, got %d", cfg.ReplicationFactor)
+	}
+	if err := createKeyspace(cfg); err != nil {
+		return nil, fmt.Errorf("create keyspace: %w", err)
+	}
+
+	cluster := newCluster(cfg.Hosts)
+	cluster.Keyspace = cfg.Keyspace
 	session, err := cluster.CreateSession()
 	if err != nil {
 		return nil, err
 	}
+	for _, stmt := range schema {
+		if err := session.Query(stmt).Exec(); err != nil {
+			session.Close()
+			return nil, fmt.Errorf("apply schema: %w", err)
+		}
+	}
 	return &Scylla{session: session}, nil
+}
+
+func newCluster(hosts []string) *gocql.ClusterConfig {
+	cluster := gocql.NewCluster(hosts...)
+	cluster.Consistency = gocql.Quorum
+	cluster.Timeout = 10 * time.Second
+	cluster.ConnectTimeout = 10 * time.Second
+	return cluster
+}
+
+func createKeyspace(cfg ScyllaConfig) error {
+	session, err := newCluster(cfg.Hosts).CreateSession()
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	return session.Query(fmt.Sprintf(
+		`CREATE KEYSPACE IF NOT EXISTS %s
+		 WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': %d}`,
+		cfg.Keyspace, cfg.ReplicationFactor,
+	)).Exec()
 }
 
 // Close releases the session.
