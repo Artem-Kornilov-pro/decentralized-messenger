@@ -9,23 +9,21 @@ interface Props {
   contentKey: Uint8Array | null
 }
 
-type Status = 'loading' | 'ready' | 'no-key' | 'error'
+/** Outcome of decrypting with one particular key; url is null if it failed. */
+interface Decrypted {
+  key: Uint8Array
+  url: string | null
+}
 
 /** Decrypts and renders a photo/video message. Each entry gets its own
  * object URL, revoked on cleanup so decrypted media doesn't pile up in
  * memory as the chat grows. */
 export function MediaMessage({ entry, contentKey }: Props) {
-  const [status, setStatus] = useState<Status>('loading')
-  const [objectUrl, setObjectUrl] = useState<string | null>(null)
+  const [decrypted, setDecrypted] = useState<Decrypted | null>(null)
   const { t } = useTranslation()
 
   useEffect(() => {
-    if (!contentKey) {
-      setStatus('no-key')
-      return
-    }
-
-    setStatus('loading')
+    if (!contentKey) return
     let url: string | null = null
     let cancelled = false
 
@@ -38,11 +36,10 @@ export function MediaMessage({ entry, contentKey }: Props) {
         url = URL.createObjectURL(
           new Blob([plaintext as BlobPart], { type: entry.message.content_type }),
         )
-        setObjectUrl(url)
-        setStatus('ready')
+        setDecrypted({ key: contentKey, url })
       })
       .catch(() => {
-        if (!cancelled) setStatus('error')
+        if (!cancelled) setDecrypted({ key: contentKey, url: null })
       })
 
     return () => {
@@ -51,18 +48,18 @@ export function MediaMessage({ entry, contentKey }: Props) {
     }
   }, [entry.message.content, entry.message.content_type, contentKey])
 
-  if (status === 'no-key') {
+  if (!contentKey) {
     return <span className="media-placeholder">{t('media.noKey')}</span>
   }
-  if (status === 'error') {
-    return <span className="media-placeholder">{t('media.error')}</span>
-  }
-  if (status === 'loading' || !objectUrl) {
+  if (decrypted?.key !== contentKey) {
     return <span className="media-placeholder">{t('media.loading')}</span>
+  }
+  if (!decrypted.url) {
+    return <span className="media-placeholder">{t('media.error')}</span>
   }
 
   if (entry.message.content_type.startsWith('video/')) {
-    return <video src={objectUrl} controls className="media-content" />
+    return <video src={decrypted.url} controls className="media-content" />
   }
-  return <img src={objectUrl} alt={entry.message.filename ?? ''} className="media-content" />
+  return <img src={decrypted.url} alt={entry.message.filename ?? ''} className="media-content" />
 }

@@ -48,7 +48,8 @@ interface Session {
 }
 
 /** Loads a chat from its end, follows it live and sends messages to it. When a
- * content key is given, everything sent is encrypted with it. */
+ * content key is given, everything sent is encrypted with it. The chat must not
+ * change while the component is mounted; App remounts ChatView for every chat. */
 export function useChat(chatId: string, identity: Identity, contentKey: Uint8Array | null) {
   const [messages, setMessages] = useState<LogEntry[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -97,11 +98,8 @@ export function useChat(chatId: string, identity: Identity, contentKey: Uint8Arr
   useEffect(() => {
     const session: Session = { cancelled: false, next: null, syncing: false, syncAgain: false }
     sessionRef.current = session
-    setMessages([])
-    setLoaded(false)
-    setConnection('connecting')
-    setError(null)
 
+    // oxlint-disable-next-line react/set-state-in-effect -- sync sets state only after a response
     void sync(session)
     const close = openStream(chatId, {
       // The server subscribes before completing the handshake, so a sync that

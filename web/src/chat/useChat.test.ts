@@ -240,17 +240,13 @@ describe('useChat', () => {
     expect(sendText).not.toHaveBeenCalled()
   })
 
-  it('starts over when the chat changes', async () => {
-    vi.mocked(fetchTail).mockResolvedValueOnce(page([5])).mockResolvedValueOnce(page([0]))
-    const { result, rerender } = renderHook(({ chatId }) => useChat(chatId, identity, null), {
-      initialProps: { chatId: 'c1' },
-    })
+  it('closes the stream on unmount', async () => {
+    vi.mocked(fetchTail).mockResolvedValueOnce(page([]))
+    const { result, unmount } = renderHook(() => useChat('c1', identity, null))
     await waitFor(() => expect(result.current.loaded).toBe(true))
-    rerender({ chatId: 'c2' })
-    expect(closeStream).toHaveBeenCalled()
-    await waitFor(() => expect(sequences(result)).toEqual([0]))
-    expect(fetchTail).toHaveBeenLastCalledWith('c2', 50)
-    expect(openStream).toHaveBeenLastCalledWith('c2', expect.anything())
+    expect(closeStream).not.toHaveBeenCalled()
+    unmount()
+    expect(closeStream).toHaveBeenCalledTimes(1)
   })
 
   describe('sendAttachment', () => {
