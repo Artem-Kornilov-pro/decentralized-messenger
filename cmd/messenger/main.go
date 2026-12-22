@@ -9,9 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -42,6 +45,10 @@ const (
 	// rateLimitIdleTimeout bounds memory growth on a long-running node: a
 	// client IP's bucket is forgotten once it's been idle this long.
 	rateLimitIdleTimeout = 10 * time.Minute
+	// Backing services often come up after the node (e.g. in Docker Compose),
+	// so connecting is retried for a while before giving up.
+	connectTimeout    = 2 * time.Minute
+	connectRetryDelay = 2 * time.Second
 )
 
 func main() {
@@ -49,7 +56,15 @@ func main() {
 	demo := flag.Bool("demo", false, "run an in-process demonstration and exit")
 	rateLimitRPS := flag.Float64("rate-limit-rps", 5, "requests per second allowed per client IP; 0 disables rate limiting")
 	rateLimitBurst := flag.Int("rate-limit-burst", 20, "burst size for the per-IP rate limiter")
+	healthcheck := flag.Bool("healthcheck", false, "probe the node running at -addr and exit 0 if it is healthy")
 	flag.Parse()
+
+	if *healthcheck {
+		if err := probeHealth(*addr); err != nil {
+			log.Fatalf("unhealthy: %v", err)
+		}
+		return
+	}
 
 	lg := chatlog.New(buildStorage(), chatlog.WithCache(buildCache()), chatlog.WithBroker(buildBroker()))
 	svc := service.New(lg)
@@ -128,12 +143,25 @@ func buildStorage() storage.Storage {
 		log.Print("storage: using in-memory store")
 		return storage.NewInMemoryStorage()
 	}
-	keyspace := envOr("SCYLLA_KEYSPACE", "messenger")
-	s, err := storage.NewScylla(keyspace, strings.Split(hosts, ",")...)
-	if err != nil {
-		log.Fatalf("storage: connect ScyllaDB: %v", err)
+	cfg := storage.ScyllaConfig{
+		Hosts:             strings.Split(hosts, ","),
+		Keyspace:          envOr("SCYLLA_KEYSPACE", "messenger"),
+		ReplicationFactor: 1,
 	}
-	log.Printf("storage: using ScyllaDB keyspace %q at %s", keyspace, hosts)
+	if raw := os.Getenv("SCYLLA_REPLICATION_FACTOR"); raw != "" {
+		rf, err := strconv.Atoi(raw)
+		if err != nil {
+			log.Fatalf("storage: SCYLLA_REPLICATION_FACTOR must be a number, got %q", raw)
+		}
+		cfg.ReplicationFactor = rf
+	}
+	s, err := connectWithRetry("ScyllaDB", connectTimeout, connectRetryDelay, func() (*storage.Scylla, error) {
+		return storage.NewScylla(cfg)
+	})
+	if err != nil {
+		log.Fatalf("storage: %v", err)
+	}
+	log.Printf("storage: using ScyllaDB keyspace %q at %s", cfg.Keyspace, hosts)
 	return s
 }
 
@@ -144,23 +172,82 @@ func buildCache() cache.Cache {
 		log.Print("cache: using in-memory cache")
 		return cache.NewInMemory()
 	}
-	log.Printf("cache: using Redis at %s", addr)
-	return cache.NewRedis(addr, os.Getenv("REDIS_PASSWORD"), 0, time.Hour)
+	r := cache.NewRedis(addr, os.Getenv("REDIS_PASSWORD"), 0, time.Hour)
+	// The cache is an optimisation: an unreachable Redis slows the node down
+	// but must not stop it from starting.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := r.Ping(ctx); err != nil {
+		log.Printf("cache: Redis at %s is not reachable yet: %v", addr, err)
+	} else {
+		log.Printf("cache: using Redis at %s", addr)
+	}
+	return r
 }
 
 // buildBroker selects the RabbitMQ adapter when RABBITMQ_URL is set.
 func buildBroker() broker.Broker {
-	url := os.Getenv("RABBITMQ_URL")
-	if url == "" {
+	rawURL := os.Getenv("RABBITMQ_URL")
+	if rawURL == "" {
 		log.Print("broker: using in-memory broker")
 		return broker.NewInMemory()
 	}
-	b, err := broker.NewRabbitMQ(url)
+	b, err := connectWithRetry("RabbitMQ", connectTimeout, connectRetryDelay, func() (*broker.RabbitMQ, error) {
+		return broker.NewRabbitMQ(rawURL)
+	})
 	if err != nil {
-		log.Fatalf("broker: connect RabbitMQ: %v", err)
+		log.Fatalf("broker: %v", err)
 	}
-	log.Printf("broker: using RabbitMQ at %s", url)
+	log.Printf("broker: using RabbitMQ at %s", redactURL(rawURL))
 	return b
+}
+
+// connectWithRetry calls connect until it succeeds or timeout elapses.
+func connectWithRetry[T any](name string, timeout, delay time.Duration, connect func() (T, error)) (T, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		v, err := connect()
+		if err == nil {
+			return v, nil
+		}
+		if time.Now().Add(delay).After(deadline) {
+			var zero T
+			return zero, fmt.Errorf("connect %s: %w", name, err)
+		}
+		log.Printf("waiting for %s: %v", name, err)
+		time.Sleep(delay)
+	}
+}
+
+// redactURL hides the password of a connection URL so it is safe to log.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(unparseable URL)"
+	}
+	return u.Redacted()
+}
+
+// probeHealth calls the liveness endpoint of a node listening on addr. The
+// runtime image has no shell or curl, so the binary doubles as its own probe.
+func probeHealth(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func envOr(key, fallback string) string {

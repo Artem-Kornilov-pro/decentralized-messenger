@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,4 +67,52 @@ func waitForServer(t *testing.T, addr string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("server never became ready")
+}
+
+func TestConnectWithRetryRecovers(t *testing.T) {
+	calls := 0
+	got, err := connectWithRetry("svc", time.Second, time.Millisecond, func() (string, error) {
+		calls++
+		if calls < 3 {
+			return "", errors.New("connection refused")
+		}
+		return "ready", nil
+	})
+	if err != nil || got != "ready" || calls != 3 {
+		t.Fatalf("want ready after 3 calls, got %q, %v after %d", got, err, calls)
+	}
+}
+
+func TestConnectWithRetryGivesUp(t *testing.T) {
+	cause := errors.New("connection refused")
+	_, err := connectWithRetry("svc", 10*time.Millisecond, 2*time.Millisecond, func() (string, error) {
+		return "", cause
+	})
+	if !errors.Is(err, cause) {
+		t.Fatalf("want the last connection error, got %v", err)
+	}
+}
+
+func TestRedactURLHidesPassword(t *testing.T) {
+	got := redactURL("amqp://user:s3cret@rabbitmq:5672/")
+	if strings.Contains(got, "s3cret") {
+		t.Fatalf("password leaked: %s", got)
+	}
+}
+
+func TestProbeHealth(t *testing.T) {
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+
+	if err := probeHealth(addr); err != nil {
+		t.Fatalf("healthy node reported unhealthy: %v", err)
+	}
+	status = http.StatusServiceUnavailable
+	if err := probeHealth(addr); err == nil {
+		t.Fatal("unhealthy node reported healthy")
+	}
 }
