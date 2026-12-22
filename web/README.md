@@ -1,32 +1,30 @@
-# React + TypeScript + Vite
+# Web client
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React and TypeScript single-page app for the messenger. It signs, encrypts and
+verifies everything in the browser; the server is treated as untrusted.
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev     # http://localhost:5173, expects a node on :8080
+npm test
+npm run lint
+npm run build
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Start a node first with `go run ./cmd/messenger` from the repository root.
+
+| Folder | Contents |
+|--------|----------|
+| `src/identity` | Name, Ed25519 key pair and fingerprint, kept in local storage |
+| `src/chats` | List of joined chats, kept in local storage |
+| `src/chat` | Messages, attachments, encryption key panel, verification |
+| `src/crypto` | Signing, AES-GCM, hash chain and Merkle proof checks |
+| `src/api` | HTTP client and WebSocket stream |
+| `src/i18n` | English and Russian texts |
+
+`src/crypto` must produce exactly the bytes that the Go code signs and hashes.
+`src/crypto/testdata/interop.json` holds shared test vectors, which both test
+suites check.
+
+In production the app is built by `Dockerfile` and served by nginx, configured
+in `nginx.conf.template`.
