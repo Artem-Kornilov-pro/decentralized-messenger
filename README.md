@@ -157,6 +157,7 @@ latency, errors and logs. Request logs never contain chat IDs.
 make check              # format, vet, build and test the backend
 make web-check          # lint, test and build the frontend
 make test-integration   # run the Go tests against ScyllaDB, Redis and RabbitMQ
+make test-e2e           # drive the app in a real browser
 make help               # everything else
 ```
 
