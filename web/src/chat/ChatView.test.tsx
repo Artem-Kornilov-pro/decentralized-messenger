@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatView } from './ChatView'
@@ -79,11 +79,25 @@ function mockUseContentKey(overrides: Partial<ReturnType<typeof useContentKey>> 
 }
 
 beforeEach(() => {
+  localStorage.clear()
   vi.mocked(useChat).mockReset()
   mockUseContentKey()
 })
 
 describe('ChatView', () => {
+  it('warns about a second key using a known name until the user confirms it', async () => {
+    mockUseChat({ messages: [entry('bob', 'hi', 0, 'key-1'), entry('Bob', 'pay me', 1, 'key-2')] })
+    render(<ChatView chatId="c1" identity={identity} />)
+    const [real, fake] = screen.getAllByRole('listitem')
+    expect(real).not.toHaveTextContent('not the person')
+    expect(fake).toHaveTextContent('not the person you know by this name')
+
+    await userEvent.click(within(fake).getByTitle('Show the full key'))
+    await userEvent.click(screen.getByRole('button', { name: 'The keys match' }))
+    expect(fake).toHaveTextContent('✓ contact')
+    expect(real).toHaveTextContent('not the person you know by this name')
+  })
+
   it('stops the user from writing while the history is disputed', async () => {
     const acceptHistory = vi.fn()
     mockUseChat({ historyProblem: 'missing', acceptHistory })

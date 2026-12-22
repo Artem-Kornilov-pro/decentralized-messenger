@@ -1,11 +1,19 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { bytesToBase64 } from '../crypto/base64'
 import { fingerprint } from '../identity/fingerprint'
 import type { Identity } from '../identity/types'
 import { useTranslation } from '../i18n/LanguageContext'
 import { ChatVerifyBar } from './ChatVerifyBar'
 import { ContentKeyPanel } from './ContentKeyPanel'
+import { ContactCard } from '../contacts/ContactCard'
+import {
+  loadContacts,
+  rememberSenders,
+  saveContacts,
+  senderStatus,
+} from '../contacts/contacts'
 import { HistoryAlert } from './HistoryAlert'
+import { InviteButton } from './InviteButton'
 import { MediaMessage } from './MediaMessage'
 import { MessageVerify } from './MessageVerify'
 import { TextMessage } from './TextMessage'
@@ -47,18 +55,34 @@ export function ChatView({ chatId, identity }: Props) {
   const { t, lang } = useTranslation()
   const ownKey = bytesToBase64(identity.publicKey)
 
+  const [savedContacts, setSavedContacts] = useState(loadContacts)
+  const contacts = useMemo(
+    () => rememberSenders(savedContacts, messages, ownKey),
+    [savedContacts, messages, ownKey],
+  )
+  useEffect(() => saveContacts(contacts), [contacts])
+  const own = { key: ownKey, name: identity.senderId }
+  const [inspected, setInspected] = useState<{ key: string; name: string } | null>(null)
+
   const hashes = useMemo(
     () => new Map(messages.map((e) => [e.sequence, e.entry_hash])),
     [messages],
   )
 
   // Follow new messages, unless the user scrolled up to read older ones.
-  const followNewest = () => {
+  const followNewest = useCallback(() => {
     const list = listRef.current
     if (list && atBottomRef.current) list.scrollTop = list.scrollHeight
-  }
+  }, [])
   const lastSequence = messages.at(-1)?.sequence
-  useLayoutEffect(followNewest, [lastSequence])
+  useLayoutEffect(followNewest, [followNewest, lastSequence])
+
+  // The list also shrinks when something above or below it appears.
+  useEffect(() => {
+    const observer = new ResizeObserver(followNewest)
+    if (listRef.current) observer.observe(listRef.current)
+    return () => observer.disconnect()
+  }, [followNewest])
 
   // The input is disabled while sending, which drops focus.
   useEffect(() => {
@@ -105,7 +129,10 @@ export function ChatView({ chatId, identity }: Props) {
         <span className={`chat-status ${loaded && !historyProblem && connection === 'live' ? 'live' : ''}`} role="status">
           {status}
         </span>
-        <ChatVerifyBar chatId={chatId} />
+        <span className="chat-tools">
+          <InviteButton chatId={chatId} contentKey={contentKey} />
+          <ChatVerifyBar chatId={chatId} />
+        </span>
       </header>
 
       <ContentKeyPanel contentKey={contentKey} onGenerate={generate} onSetFromBase64={setFromBase64} />
@@ -132,13 +159,28 @@ export function ChatView({ chatId, identity }: Props) {
         {loaded && messages.length === 0 && <li className="no-messages">{t('chatView.empty')}</li>}
         {messages.map((entry) => {
           const { message } = entry
+          const { public_key: key, sender_id: name } = message
+          const sender = senderStatus(contacts, own, key, name)
           return (
             <li key={entry.sequence} className={message.public_key === ownKey ? 'message mine' : 'message'}>
               <span className="message-meta">
-                <span className="sender">{message.sender_id}</span>
-                <code className="fingerprint" title={message.public_key}>
-                  {fingerprint(message.public_key)}
-                </code>
+                <span className="sender">{name}</span>
+                {sender === 'trusted' && (
+                  <span className="verify-valid" title={t('contact.trustedTitle')}>
+                    {t('contact.badge')}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="fingerprint link-button"
+                  title={t('contact.inspect')}
+                  onClick={() => setInspected({ key, name })}
+                >
+                  {fingerprint(key)}
+                </button>
+                {sender === 'impostor' && (
+                  <strong className="verify-invalid">⚠ {t('contact.impostor')}</strong>
+                )}
                 <time dateTime={message.timestamp}>
                   {new Date(message.timestamp).toLocaleString(lang, {
                     dateStyle: 'short',
@@ -165,6 +207,17 @@ export function ChatView({ chatId, identity }: Props) {
         })}
       </ul>
 
+      {inspected && (
+        <ContactCard
+          name={inspected.name}
+          publicKey={inspected.key}
+          status={senderStatus(contacts, own, inspected.key, inspected.name)}
+          onSetTrusted={(trusted) =>
+            setSavedContacts({ ...contacts, [inspected.key]: { name: inspected.name, trusted } })
+          }
+          onClose={() => setInspected(null)}
+        />
+      )}
       {historyProblem && <HistoryAlert problem={historyProblem} onAccept={acceptHistory} />}
       {error && (
         <p className="chat-error" role="alert">

@@ -1,6 +1,11 @@
 import { test as base, expect, type BrowserContextOptions, type Page } from '@playwright/test'
 
-type OpenUser = (name: string, options?: BrowserContextOptions) => Promise<Page>
+interface UserOptions extends BrowserContextOptions {
+  /** Address to open first, e.g. an invitation link. */
+  url?: string
+}
+
+type OpenUser = (name: string, options?: UserOptions) => Promise<Page>
 
 /** `openUser` creates a person with their own browser profile. The test fails if
  * any page logs an error, which also catches content security violations. */
@@ -8,7 +13,7 @@ export const test = base.extend<{ openUser: OpenUser }>({
   openUser: async ({ browser }, provide) => {
     const problems: string[] = []
     const pages: Page[] = []
-    await provide(async (name, options) => {
+    await provide(async (name, { url = '/', ...options } = {}) => {
       const page = await browser.newPage(options)
       pages.push(page)
       page.on('pageerror', (err) => problems.push(`${name}: ${err.message}`))
@@ -18,7 +23,7 @@ export const test = base.extend<{ openUser: OpenUser }>({
           problems.push(`${name}: ${msg.text()}`)
         }
       })
-      await page.goto('/')
+      await page.goto(url)
       await page.getByPlaceholder('Display name').fill(name)
       await page.getByRole('button', { name: 'Create identity' }).click()
       return page
