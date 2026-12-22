@@ -80,8 +80,10 @@ curl -s -X POST $BASE/keys/content
 
 ### `POST /chats/{chatID}/messages`
 
-Append a text message you have already signed locally. The body is stored
-**as-is** (not encrypted) — see the photo/video flow for encrypted content.
+Append a text message you have already signed locally. `content_type` must be
+`text/plain` and the plaintext is capped at 64 KiB. The body is stored **as-is**;
+to keep it private, encrypt it with the chat's content key and set `encrypted`,
+exactly as in the photo/video flow.
 
 The request body is a complete `SignedMessage` (see the response shape
 below): `schema_version`, `message_id`, `chat_id`, `sender_id`, `content`
@@ -98,6 +100,10 @@ msg = crypto.SignMessage(msg, priv)
 body, _ := json.Marshal(msg)
 http.Post(BASE+"/chats/demo/messages", "application/json", bytes.NewReader(body))
 ```
+
+`timestamp` must not be finer than a millisecond, because that is what storage
+keeps. A `message_id` is accepted once per chat: sending the same message again
+returns `409`, so retrying after a lost response is safe.
 
 Response `201 Created` — a log entry:
 
@@ -136,6 +142,9 @@ curl -s "$BASE/chats/demo/messages?from=0&limit=50"
   "next_from": 50      // cursor for the next page, or null at the end
 }
 ```
+
+A page also ends early once it holds 32 MiB of content, so always follow
+`next_from` rather than counting messages.
 
 ### `GET /chats/{chatID}/messages/{sequence}`
 
@@ -192,7 +201,8 @@ curl -s $BASE/chats/demo/messages/0/verify
 
 Encrypt a photo with the chat's content key, sign the ciphertext locally, and
 append it. The server stores and signs **only ciphertext** — it never sees the
-content key (or a private key). Plaintext is capped at 10 MiB.
+content key (or a private key). Plaintext is capped at 10 MiB, `content_type`
+must be `image/*`, and unencrypted photos are rejected.
 
 ```go
 contentKey, _ := crypto.NewContentKey() // shared with chat participants out of band
@@ -266,6 +276,9 @@ curl -s $BASE/chats/demo/sync
 }
 ```
 
+If the tail is too large for one response, `next_from` is set and the rest is
+available from `GET /chats/{chatID}/messages?from=<next_from>`.
+
 ## Error responses
 
 Errors are returned as `{"error": "message"}` with an appropriate status code:
@@ -274,8 +287,9 @@ Errors are returned as `{"error": "message"}` with an appropriate status code:
 |--------|---------|
 | `400 Bad Request` | Malformed body or query parameter |
 | `404 Not Found` | Message does not exist |
-| `409 Conflict` | No snapshot yet covers the requested message |
-| `422 Unprocessable Entity` | Invalid signature, unsupported schema version, oversized photo, etc. |
+| `409 Conflict` | The message is already in the log, or no snapshot covers it yet |
+| `413 Content Too Large` | The text, photo, video or request body exceeds its limit |
+| `422 Unprocessable Entity` | Invalid signature, unsupported schema version, malformed metadata, wrong content type |
 | `429 Too Many Requests` | Client IP exceeded its rate limit; see `Retry-After` |
 | `500 Internal Server Error` | Unexpected server failure |
 

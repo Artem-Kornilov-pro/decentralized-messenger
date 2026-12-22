@@ -4,6 +4,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -22,6 +23,16 @@ import (
 // pingInterval is how often handleStream sends a WebSocket ping to keep the
 // connection alive through intermediary proxies.
 const pingInterval = 20 * time.Second
+
+const (
+	// pongTimeout is how long a stream may stay silent before the client is
+	// considered gone. Browsers answer pings automatically.
+	pongTimeout = 3 * pingInterval
+	// streamWriteTimeout bounds a single WebSocket write to a slow client.
+	streamWriteTimeout = 10 * time.Second
+	// maxStreamFrameBytes caps incoming frames: clients never send data here.
+	maxStreamFrameBytes = 1024
+)
 
 // CheckOrigin is permissive: this project has no auth/session model to
 // protect (the same trust boundary already accepted for chatID access, and
@@ -68,15 +79,15 @@ func NewServer(svc *service.Messenger, opts ...Option) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.HandleFunc("POST /keys", s.HandleGenerateKeys)
+	mux.HandleFunc("POST /keys", s.handleGenerateKeys)
 	mux.HandleFunc("POST /keys/content", s.handleGenerateContentKey)
-	mux.HandleFunc("POST /chats/{chatID}/messages", s.handleSend)
+	mux.HandleFunc("POST /chats/{chatID}/messages", s.handleSubmit(s.svc.SubmitText))
 	mux.HandleFunc("GET /chats/{chatID}/messages", s.handleHistory)
 	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}", s.handleMessage)
 	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}/proof", s.handleProof)
 	mux.HandleFunc("GET /chats/{chatID}/messages/{sequence}/verify", s.handleVerifyMessage)
-	mux.HandleFunc("POST /chats/{chatID}/photos", s.handleSendPhoto)
-	mux.HandleFunc("POST /chats/{chatID}/videos", s.handleSendVideo)
+	mux.HandleFunc("POST /chats/{chatID}/photos", s.handleSubmit(s.svc.SubmitPhoto))
+	mux.HandleFunc("POST /chats/{chatID}/videos", s.handleSubmit(s.svc.SubmitVideo))
 	mux.HandleFunc("GET /chats/{chatID}/verify", s.handleVerify)
 	mux.HandleFunc("GET /chats/{chatID}/sync", s.handleSync)
 	mux.HandleFunc("GET /chats/{chatID}/ws", s.handleStream)
@@ -121,68 +132,64 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// decodeSignedMessage reads a models.SignedMessage from the request body and
-// binds it to the chat in the URL path: the chat_id is taken from the path,
-// not the body, so a message signed for a different chat fails verification
-// downstream instead of being silently accepted under the wrong chat.
-func decodeSignedMessage(r *http.Request, chatID string) (models.SignedMessage, error) {
-	var msg models.SignedMessage
-	if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
-		return models.SignedMessage{}, errors.New("invalid JSON body")
-	}
-	if msg.SenderID == "" || len(msg.PublicKey) == 0 || len(msg.Signature) == 0 {
-		return models.SignedMessage{}, errors.New("sender_id, public_key and signature are required")
-	}
-	msg.ChatID = chatID
-	return msg, nil
-}
+// submitFunc is one of the service's Submit methods.
+type submitFunc func(models.SignedMessage) (models.LogEntry, error)
 
-// handleSend appends a message the client has already signed locally (see
+// handleSubmit appends a message the client has already signed locally (see
 // models.NewMessage and crypto.SignMessage). The server never sees a private
 // key — only the resulting signature.
-func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
-	msg, err := decodeSignedMessage(r, r.PathValue("chatID"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+//
+// The chat_id is taken from the URL path, not the body, so a message signed for
+// a different chat fails verification instead of being accepted under the wrong
+// chat.
+func (s *Server) handleSubmit(submit submitFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var msg models.SignedMessage
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, "request body is too large")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if msg.SenderID == "" || len(msg.PublicKey) == 0 || len(msg.Signature) == 0 {
+			writeError(w, http.StatusBadRequest, "sender_id, public_key and signature are required")
+			return
+		}
+		msg.ChatID = r.PathValue("chatID")
 
-	entry, err := s.svc.Submit(msg, 0)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, err.Error())
-		return
+		entry, err := submit(msg)
+		if err != nil {
+			writeServiceError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, entry)
 	}
-	writeJSON(w, http.StatusCreated, entry)
 }
 
-func (s *Server) handleSendPhoto(w http.ResponseWriter, r *http.Request) {
-	msg, err := decodeSignedMessage(r, r.PathValue("chatID"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	entry, err := s.svc.Submit(msg, service.MaxPhotoBytes)
-	if err != nil {
+// writeServiceError maps a domain error to its HTTP status. Anything unexpected
+// is logged and reported without details, which may describe infrastructure.
+func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		writeError(w, http.StatusNotFound, "message not found")
+	case errors.Is(err, chatlog.ErrDuplicateMessage):
+		writeError(w, http.StatusConflict, "message is already in the log")
+	case errors.Is(err, chatlog.ErrNotSnapshotted):
+		writeError(w, http.StatusConflict, "no snapshot yet covers this message (snapshots seal every 100 messages)")
+	case errors.Is(err, service.ErrContentTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+	case errors.Is(err, chatlog.ErrInvalidSignature),
+		errors.Is(err, chatlog.ErrUnsupportedVersion),
+		errors.Is(err, models.ErrInvalidMessage),
+		errors.Is(err, service.ErrWrongContentType):
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
-		return
+	default:
+		log.Printf("api: %s %s: %v", r.Method, r.URL.Path, err)
+		writeError(w, http.StatusInternalServerError, "internal error")
 	}
-	writeJSON(w, http.StatusCreated, entry)
-}
-
-func (s *Server) handleSendVideo(w http.ResponseWriter, r *http.Request) {
-	msg, err := decodeSignedMessage(r, r.PathValue("chatID"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	entry, err := s.svc.Submit(msg, service.MaxVideoBytes)
-	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, entry)
 }
 
 // historyResponse is the paginated history payload. NextFrom is the sequence to
@@ -209,22 +216,12 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		limit = maxHistoryLimit
 	}
 
-	entries, err := s.svc.History(chatID, from, int(limit))
+	page, err := s.svc.History(chatID, from, int(limit))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
-	if entries == nil {
-		entries = []models.LogEntry{}
-	}
-
-	resp := historyResponse{Messages: entries}
-	// A full page implies there may be more; advance the cursor past the last.
-	if uint64(len(entries)) == limit && len(entries) > 0 {
-		next := entries[len(entries)-1].Sequence + 1
-		resp.NextFrom = &next
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, historyResponse{Messages: page.Entries, NextFrom: page.NextFrom})
 }
 
 func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
@@ -236,12 +233,8 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	entry, err := s.svc.Message(chatID, sequence)
-	if errors.Is(err, storage.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "message not found")
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, entry)
@@ -256,12 +249,8 @@ func (s *Server) handleVerifyMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := s.svc.VerifyMessage(chatID, sequence)
-	if errors.Is(err, storage.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "message not found")
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -276,12 +265,8 @@ func (s *Server) handleProof(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proof, err := s.svc.ProveInclusion(chatID, sequence)
-	if errors.Is(err, chatlog.ErrNotSnapshotted) {
-		writeError(w, http.StatusConflict, "no snapshot yet covers this message (snapshots seal every 100 messages)")
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, proof)
@@ -297,10 +282,10 @@ func parseUintQuery(r *http.Request, key string, fallback uint64) (uint64, error
 	return strconv.ParseUint(raw, 10, 64)
 }
 
-func (s *Server) handleGenerateContentKey(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGenerateContentKey(w http.ResponseWriter, r *http.Request) {
 	key, err := crypto.NewContentKey()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string][]byte{"content_key": key})
@@ -309,7 +294,7 @@ func (s *Server) handleGenerateContentKey(w http.ResponseWriter, _ *http.Request
 func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	result, err := s.svc.Verify(r.PathValue("chatID"))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -318,7 +303,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	bundle, err := s.svc.Sync(r.PathValue("chatID"))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, bundle)
@@ -340,7 +325,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	// between upgrade and subscribe would be missed.
 	events, cancel, err := s.svc.Subscribe()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
 	defer cancel()
@@ -350,6 +335,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+
+	conn.SetReadLimit(maxStreamFrameBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(pongTimeout))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(pongTimeout))
+	})
 
 	done := make(chan struct{})
 	go func() {
@@ -375,11 +366,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if evt.ChatID != chatID {
 				continue
 			}
+			_ = conn.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 			if err := conn.WriteJSON(evt); err != nil {
 				return
 			}
 		case <-ticker.C:
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(streamWriteTimeout)); err != nil {
 				return
 			}
 		}
@@ -402,13 +394,13 @@ type GenerateKeyPairResponse struct {
 	PrivateKey []byte `json:"private_key"`
 }
 
-// HandleGenerateKeys is a convenience endpoint for local development that mints
+// handleGenerateKeys is a convenience endpoint for local development that mints
 // a fresh Ed25519 key pair. Production clients generate keys locally and never
 // transmit private keys.
-func (s *Server) HandleGenerateKeys(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGenerateKeys(w http.ResponseWriter, r *http.Request) {
 	priv, pub, err := crypto.GenerateKeyPair()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, GenerateKeyPairResponse{PublicKey: pub, PrivateKey: priv})

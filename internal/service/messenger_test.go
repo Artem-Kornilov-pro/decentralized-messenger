@@ -2,6 +2,8 @@ package service
 
 import (
 	"bytes"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Artem-Kornilov-pro/decentralized-messenger/internal/chatlog"
@@ -55,7 +57,7 @@ func TestSendPhotoEncryptsAndVerifies(t *testing.T) {
 	photo := []byte("\xff\xd8\xff\xe0 fake JPEG bytes \x00\x01\x02")
 
 	msg := signAttachment(t, sender, "c1", contentKey, photo, "image/jpeg", "cat.jpg")
-	entry, err := m.Submit(msg, MaxPhotoBytes)
+	entry, err := m.SubmitPhoto(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +94,7 @@ func TestSendPhotoRejectsOversize(t *testing.T) {
 	big := make([]byte, MaxPhotoBytes+1)
 
 	msg := signAttachment(t, sender, "c1", key, big, "image/png", "")
-	if _, err := m.Submit(msg, MaxPhotoBytes); err == nil {
+	if _, err := m.SubmitPhoto(msg); err == nil {
 		t.Fatal("expected oversize photo to be rejected")
 	}
 }
@@ -104,7 +106,7 @@ func TestSendVideoEncryptsAndVerifies(t *testing.T) {
 	video := []byte("\x00\x00\x00\x18ftypmp42 fake MP4 bytes")
 
 	msg := signAttachment(t, sender, "c1", contentKey, video, "video/mp4", "clip.mp4")
-	entry, err := m.Submit(msg, MaxVideoBytes)
+	entry, err := m.SubmitVideo(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestSendVideoRejectsOversize(t *testing.T) {
 	big := make([]byte, MaxVideoBytes+1)
 
 	msg := signAttachment(t, sender, "c1", key, big, "video/mp4", "")
-	if _, err := m.Submit(msg, MaxVideoBytes); err == nil {
+	if _, err := m.SubmitVideo(msg); err == nil {
 		t.Fatal("expected oversize video to be rejected")
 	}
 }
@@ -139,7 +141,7 @@ func TestSendEncryptedTextRoundTrip(t *testing.T) {
 	key, _ := crypto.NewContentKey()
 
 	msg := signAttachment(t, sender, "c1", key, []byte("private hello"), models.ContentTypeText, "")
-	entry, err := m.Submit(msg, 0)
+	entry, err := m.SubmitText(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +160,40 @@ func TestSubmitRejectsMessageSignedForAnotherChat(t *testing.T) {
 
 	msg := signText(t, sender, "chat-a", "hello")
 	msg.ChatID = "chat-b" // tampering after signing, like the API layer rebinding chat_id from the path
-	if _, err := m.Submit(msg, 0); err == nil {
+	if _, err := m.SubmitText(msg); err == nil {
 		t.Fatal("expected submit to reject a message signed for a different chat")
+	}
+}
+
+func TestSubmitAcceptsPhotoAtTheLimit(t *testing.T) {
+	key, _ := crypto.NewContentKey()
+	msg := signAttachment(t, newIdentity(t), "c1", key, make([]byte, MaxPhotoBytes), "image/png", "")
+	if _, err := newMessenger().SubmitPhoto(msg); err != nil {
+		t.Fatalf("a %d-byte photo must fit once encrypted: %v", MaxPhotoBytes, err)
+	}
+}
+
+func TestSubmitRejectsWrongKind(t *testing.T) {
+	m := newMessenger()
+	sender := newIdentity(t)
+	key, _ := crypto.NewContentKey()
+	video := signAttachment(t, sender, "c1", key, []byte("v"), "video/mp4", "")
+	plain := crypto.SignMessage(models.NewMessage("c1", sender.id, sender.publicKey, []byte("p"), "image/png", "", false), sender.privateKey)
+
+	for name, submit := range map[string]func() (models.LogEntry, error){
+		"video as photo":    func() (models.LogEntry, error) { return m.SubmitPhoto(video) },
+		"video as text":     func() (models.LogEntry, error) { return m.SubmitText(video) },
+		"unencrypted photo": func() (models.LogEntry, error) { return m.SubmitPhoto(plain) },
+	} {
+		if _, err := submit(); !errors.Is(err, ErrWrongContentType) {
+			t.Errorf("%s: want ErrWrongContentType, got %v", name, err)
+		}
+	}
+}
+
+func TestSubmitRejectsOversizeText(t *testing.T) {
+	msg := signText(t, newIdentity(t), "c1", strings.Repeat("x", MaxTextBytes+1))
+	if _, err := newMessenger().SubmitText(msg); !errors.Is(err, ErrContentTooLarge) {
+		t.Fatalf("want ErrContentTooLarge, got %v", err)
 	}
 }

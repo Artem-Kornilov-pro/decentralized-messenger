@@ -44,7 +44,7 @@ Client
              ├──► chatlog.Append()           # re-verify signature; append-only log entry (chained hash)
              ├──► merkle.Root()              # update Merkle tree (every 100 msgs)
              ├──► storage.Storage            # persist log + snapshots (ScyllaDB)
-             ├──► cache (Redis)              # cache Merkle root
+             ├──► cache (Redis)              # sealed snapshots, for proofs
              └──► broker (RabbitMQ) ──► WebSocket (/chats/{chatID}/ws) ──► subscribed clients
 ```
 
@@ -54,8 +54,23 @@ Every 100 log entries:
 1. Collect `entry_hash` values for entries N–N+99
 2. Build Merkle tree → compute root
 3. Persist `MerkleSnapshot` to ScyllaDB
-4. Update Merkle root in Redis
-5. Publish snapshot event to RabbitMQ
+4. Publish snapshot event to RabbitMQ
+
+A snapshot that fails to save does not fail the message that triggered it; the
+window is sealed on the next proof request or at the next boundary.
+
+## Concurrent Nodes
+
+Several nodes can serve the same chat over one ScyllaDB cluster. Each append is
+a lightweight transaction (`INSERT … IF NOT EXISTS`) on `(chat_id, sequence)`:
+one node wins a sequence number, the others re-read the tip and retry, so the
+chain never forks.
+
+## Large Content
+
+ScyllaDB rejects writes above 16 MiB, so content over 256 KiB is stored in 1 MiB
+chunks in `content_chunks`, addressed by its SHA-256. Chunks are written before
+the entry that refers to them.
 
 ## New Participant Sync
 

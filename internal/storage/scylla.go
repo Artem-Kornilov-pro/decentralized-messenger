@@ -1,6 +1,9 @@
 package storage
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -44,13 +47,41 @@ var schema = []string{
 	    created_at      timestamp,
 	    PRIMARY KEY (chat_id, snapshot_index)
 	) WITH CLUSTERING ORDER BY (snapshot_index ASC)`,
+
+	// Content larger than inlineContentLimit lives here, addressed by its
+	// SHA-256. ScyllaDB rejects mutations above half a commitlog segment
+	// (16 MiB by default), so a video cannot be stored as a single cell.
+	`CREATE TABLE IF NOT EXISTS content_chunks (
+	    content_hash text,
+	    chunk        int,
+	    data         blob,
+	    PRIMARY KEY (content_hash, chunk)
+	) WITH CLUSTERING ORDER BY (chunk ASC)`,
+
+	// A local index is kept on the same replicas as the chat's partition and is
+	// updated synchronously, so a duplicate check sees every completed append.
+	`CREATE INDEX IF NOT EXISTS log_entries_by_message_id
+	    ON log_entries ((chat_id), message_id)`,
 }
+
+// addedColumns were introduced after the first release of the schema; they are
+// added to log_entries tables created by an older node.
+var addedColumns = []struct{ name, cqlType string }{
+	{"content_hash", "text"},
+}
+
+const (
+	// inlineContentLimit is the largest content stored in the entry row itself.
+	inlineContentLimit = 256 << 10
+	// contentChunkSize is the size of one content_chunks cell.
+	contentChunkSize = 1 << 20
+)
 
 // keyspaceName restricts keyspaces to plain identifiers: CQL cannot bind a
 // keyspace as a query parameter, so it is interpolated into the statement.
 var keyspaceName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,47}$`)
 
-// Scylla is a Storage backed by ScyllaDB (or Cassandra) via gocql.
+// Scylla is a Storage backed by ScyllaDB via gocql.
 type Scylla struct {
 	session *gocql.Session
 }
@@ -92,6 +123,10 @@ func NewScylla(cfg ScyllaConfig) (*Scylla, error) {
 			return nil, fmt.Errorf("apply schema: %w", err)
 		}
 	}
+	if err := addMissingColumns(session, cfg.Keyspace); err != nil {
+		session.Close()
+		return nil, fmt.Errorf("upgrade schema: %w", err)
+	}
 	return &Scylla{session: session}, nil
 }
 
@@ -116,16 +151,55 @@ func createKeyspace(cfg ScyllaConfig) error {
 	)).Exec()
 }
 
+func addMissingColumns(session *gocql.Session, keyspace string) error {
+	for _, col := range addedColumns {
+		exists := func() (bool, error) {
+			var n int
+			err := session.Query(
+				`SELECT COUNT(*) FROM system_schema.columns
+				 WHERE keyspace_name = ? AND table_name = 'log_entries' AND column_name = ?`,
+				keyspace, col.name,
+			).Scan(&n)
+			return n > 0, err
+		}
+		if ok, err := exists(); err != nil {
+			return err
+		} else if ok {
+			continue
+		}
+		stmt := fmt.Sprintf(`ALTER TABLE log_entries ADD %s %s`, col.name, col.cqlType)
+		if err := session.Query(stmt).Exec(); err != nil {
+			// Another node may have added it at the same moment.
+			if ok, checkErr := exists(); checkErr != nil || !ok {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Close releases the session.
 func (s *Scylla) Close() { s.session.Close() }
 
 func (s *Scylla) AppendEntry(chatID string, entry models.LogEntry) error {
 	m := entry.Message
+
+	// Large content is written before the entry that refers to it: a crash in
+	// between leaves unreferenced chunks, never an entry with missing content.
+	inline, contentHash := m.Content, ""
+	if len(m.Content) > inlineContentLimit {
+		hash, err := s.saveContent(m.Content)
+		if err != nil {
+			return fmt.Errorf("save content: %w", err)
+		}
+		inline, contentHash = nil, hash
+	}
+
 	applied, err := s.session.Query(
 		`INSERT INTO log_entries
-		    (chat_id, sequence, schema_version, message_id, sender_id, content, content_type, filename, encrypted, ts, public_key, signature, prev_hash, entry_hash)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS`,
-		chatID, int64(entry.Sequence), m.SchemaVersion, m.MessageID, m.SenderID, m.Content, m.ContentType, m.Filename, m.Encrypted,
+		    (chat_id, sequence, schema_version, message_id, sender_id, content, content_hash, content_type, filename, encrypted, ts, public_key, signature, prev_hash, entry_hash)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS`,
+		chatID, int64(entry.Sequence), m.SchemaVersion, m.MessageID, m.SenderID, inline, contentHash, m.ContentType, m.Filename, m.Encrypted,
 		m.Timestamp, m.PublicKey, m.Signature, entry.PrevHash, entry.EntryHash,
 	).MapScanCAS(map[string]any{})
 	if err != nil {
@@ -133,67 +207,137 @@ func (s *Scylla) AppendEntry(chatID string, entry models.LogEntry) error {
 	}
 	if !applied {
 		// A row already occupies this (chat_id, sequence) — immutability holds.
-		return ErrSequenceGap
+		return ErrSequenceConflict
 	}
 	return nil
 }
 
-func (s *Scylla) LastEntry(chatID string) (models.LogEntry, error) {
-	iter := s.session.Query(
-		`SELECT sequence, schema_version, message_id, sender_id, content, content_type, filename, encrypted, ts, public_key, signature, prev_hash, entry_hash
-		 FROM log_entries WHERE chat_id = ? ORDER BY sequence DESC LIMIT 1`,
-		chatID,
-	).Iter()
-	entry, ok := scanEntry(chatID, iter)
-	if err := iter.Close(); err != nil {
-		return models.LogEntry{}, err
+func (s *Scylla) saveContent(content []byte) (string, error) {
+	sum := sha256.Sum256(content)
+	hash := hex.EncodeToString(sum[:])
+	for i := 0; i*contentChunkSize < len(content); i++ {
+		chunk := content[i*contentChunkSize : min((i+1)*contentChunkSize, len(content))]
+		if err := s.session.Query(
+			`INSERT INTO content_chunks (content_hash, chunk, data) VALUES (?, ?, ?)`,
+			hash, i, chunk,
+		).Exec(); err != nil {
+			return "", err
+		}
 	}
-	if !ok {
-		return models.LogEntry{}, ErrNotFound
-	}
-	return entry, nil
+	return hash, nil
 }
+
+// loadContent reassembles chunked content. Missing or altered chunks are not an
+// error here: the entry then fails its hash check, which is how the log reports
+// tampering.
+func (s *Scylla) loadContent(hash string) ([]byte, error) {
+	iter := s.session.Query(
+		`SELECT data FROM content_chunks WHERE content_hash = ? ORDER BY chunk ASC`, hash,
+	).PageSize(4).Iter()
+	var content, chunk []byte
+	for iter.Scan(&chunk) {
+		content = append(content, chunk...)
+	}
+	return content, iter.Close()
+}
+
+func (s *Scylla) HasMessage(chatID, messageID string) (bool, error) {
+	var seq int64
+	err := s.session.Query(
+		`SELECT sequence FROM log_entries WHERE chat_id = ? AND message_id = ? LIMIT 1`,
+		chatID, messageID,
+	).Scan(&seq)
+	if errors.Is(err, gocql.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Scylla) Tip(chatID string) (Tip, error) {
+	var (
+		seq  int64
+		hash string
+	)
+	err := s.session.Query(
+		`SELECT sequence, entry_hash FROM log_entries WHERE chat_id = ? ORDER BY sequence DESC LIMIT 1`,
+		chatID,
+	).Scan(&seq, &hash)
+	if errors.Is(err, gocql.ErrNotFound) {
+		return Tip{}, ErrNotFound
+	}
+	if err != nil {
+		return Tip{}, err
+	}
+	return Tip{Sequence: uint64(seq), EntryHash: hash}, nil
+}
+
+const entryColumns = `sequence, schema_version, message_id, sender_id, content, content_hash, content_type, filename, encrypted, ts, public_key, signature, prev_hash, entry_hash`
 
 func (s *Scylla) Entry(chatID string, sequence uint64) (models.LogEntry, error) {
 	iter := s.session.Query(
-		`SELECT sequence, schema_version, message_id, sender_id, content, content_type, filename, encrypted, ts, public_key, signature, prev_hash, entry_hash
-		 FROM log_entries WHERE chat_id = ? AND sequence = ?`,
+		`SELECT `+entryColumns+` FROM log_entries WHERE chat_id = ? AND sequence = ?`,
 		chatID, int64(sequence),
 	).Iter()
-	entry, ok := scanEntry(chatID, iter)
+	entry, contentHash, ok := scanEntry(chatID, iter)
 	if err := iter.Close(); err != nil {
 		return models.LogEntry{}, err
 	}
 	if !ok {
 		return models.LogEntry{}, ErrNotFound
 	}
+	if contentHash != "" {
+		content, err := s.loadContent(contentHash)
+		if err != nil {
+			return models.LogEntry{}, err
+		}
+		entry.Message.Content = content
+	}
 	return entry, nil
 }
 
-func (s *Scylla) EntriesSince(chatID string, fromSequence uint64) ([]models.LogEntry, error) {
+func (s *Scylla) ScanEntries(chatID string, from uint64, visit func(models.LogEntry) bool) error {
 	iter := s.session.Query(
-		`SELECT sequence, schema_version, message_id, sender_id, content, content_type, filename, encrypted, ts, public_key, signature, prev_hash, entry_hash
-		 FROM log_entries WHERE chat_id = ? AND sequence >= ? ORDER BY sequence ASC`,
-		chatID, int64(fromSequence),
-	).Iter()
-
-	var out []models.LogEntry
+		`SELECT `+entryColumns+` FROM log_entries WHERE chat_id = ? AND sequence >= ? ORDER BY sequence ASC`,
+		chatID, int64(from),
+	).PageSize(100).Iter()
 	for {
-		entry, ok := scanEntry(chatID, iter)
+		entry, contentHash, ok := scanEntry(chatID, iter)
 		if !ok {
-			break
+			return iter.Close()
 		}
-		out = append(out, entry)
+		if contentHash != "" {
+			content, err := s.loadContent(contentHash)
+			if err != nil {
+				_ = iter.Close()
+				return err
+			}
+			entry.Message.Content = content
+		}
+		if !visit(entry) {
+			return iter.Close()
+		}
 	}
-	if err := iter.Close(); err != nil {
-		return nil, err
+}
+
+func (s *Scylla) EntryHashes(chatID string, from, to uint64) ([]string, error) {
+	iter := s.session.Query(
+		`SELECT entry_hash FROM log_entries WHERE chat_id = ? AND sequence >= ? AND sequence <= ? ORDER BY sequence ASC`,
+		chatID, int64(from), int64(to),
+	).Iter()
+	var (
+		hashes []string
+		hash   string
+	)
+	for iter.Scan(&hash) {
+		hashes = append(hashes, hash)
 	}
-	return out, nil
+	return hashes, iter.Close()
 }
 
 // scanEntry reads one row into a LogEntry; ok is false when the iterator is
-// exhausted.
-func scanEntry(chatID string, iter *gocql.Iter) (models.LogEntry, bool) {
+// exhausted. A non-empty contentHash means the content lives in content_chunks
+// and still has to be loaded.
+func scanEntry(chatID string, iter *gocql.Iter) (entry models.LogEntry, contentHash string, ok bool) {
 	var (
 		seq                                        int64
 		schemaVersion                              int
@@ -203,8 +347,8 @@ func scanEntry(chatID string, iter *gocql.Iter) (models.LogEntry, bool) {
 		content, publicKey, signature              []byte
 		ts                                         time.Time
 	)
-	if !iter.Scan(&seq, &schemaVersion, &messageID, &senderID, &content, &contentType, &filename, &encrypted, &ts, &publicKey, &signature, &prevHash, &entryHash) {
-		return models.LogEntry{}, false
+	if !iter.Scan(&seq, &schemaVersion, &messageID, &senderID, &content, &contentHash, &contentType, &filename, &encrypted, &ts, &publicKey, &signature, &prevHash, &entryHash) {
+		return models.LogEntry{}, "", false
 	}
 	return models.LogEntry{
 		Sequence: uint64(seq),
@@ -223,7 +367,7 @@ func scanEntry(chatID string, iter *gocql.Iter) (models.LogEntry, bool) {
 		},
 		PrevHash:  prevHash,
 		EntryHash: entryHash,
-	}, true
+	}, contentHash, true
 }
 
 func (s *Scylla) SnapshotAt(chatID string, index uint64) (models.MerkleSnapshot, error) {
@@ -237,7 +381,7 @@ func (s *Scylla) SnapshotAt(chatID string, index uint64) (models.MerkleSnapshot,
 		 FROM snapshots WHERE chat_id = ? AND snapshot_index = ?`,
 		chatID, int64(index),
 	).Scan(&from, &to, &root, &lastHash, &createdAt)
-	if err == gocql.ErrNotFound {
+	if errors.Is(err, gocql.ErrNotFound) {
 		return models.MerkleSnapshot{}, ErrNotFound
 	}
 	if err != nil {
@@ -255,13 +399,14 @@ func (s *Scylla) SnapshotAt(chatID string, index uint64) (models.MerkleSnapshot,
 }
 
 func (s *Scylla) SaveSnapshot(snap models.MerkleSnapshot) error {
-	return s.session.Query(
+	_, err := s.session.Query(
 		`INSERT INTO snapshots
 		    (chat_id, snapshot_index, from_sequence, to_sequence, merkle_root, last_entry_hash, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?) IF NOT EXISTS`,
 		snap.ChatID, int64(snap.SnapshotIndex), int64(snap.FromSequence), int64(snap.ToSequence),
 		snap.MerkleRoot, snap.LastEntryHash, snap.CreatedAt,
-	).Exec()
+	).MapScanCAS(map[string]any{})
+	return err
 }
 
 func (s *Scylla) LatestSnapshot(chatID string) (models.MerkleSnapshot, error) {
@@ -275,7 +420,7 @@ func (s *Scylla) LatestSnapshot(chatID string) (models.MerkleSnapshot, error) {
 		 FROM snapshots WHERE chat_id = ? ORDER BY snapshot_index DESC LIMIT 1`,
 		chatID,
 	).Scan(&index, &from, &to, &root, &lastHash, &createdAt)
-	if err == gocql.ErrNotFound {
+	if errors.Is(err, gocql.ErrNotFound) {
 		return models.MerkleSnapshot{}, ErrNotFound
 	}
 	if err != nil {

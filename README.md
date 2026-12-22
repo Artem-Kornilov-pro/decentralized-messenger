@@ -65,7 +65,7 @@ in-memory implementation (the default) and a production adapter:
 |-----------|------------|
 | Core logic & crypto | Go 1.24 (stdlib `crypto/ed25519`, `crypto/sha256`) |
 | Message log storage | ScyllaDB (immutable critical data) |
-| Key & root cache | Redis |
+| Snapshot cache | Redis |
 | Node synchronization | RabbitMQ |
 | HTTP API | `net/http` |
 | Real-time push | WebSocket (`gorilla/websocket`) |
@@ -172,8 +172,8 @@ connections, then creates the keyspace and tables if they do not exist yet.
 
 The HTTP node is built for unattended operation rather than just demos:
 
-- **Request timeouts** — `ReadHeaderTimeout` (5s), `ReadTimeout` (30s),
-  `WriteTimeout` (30s), and `IdleTimeout` (120s) bound slow clients and defend
+- **Request timeouts** — `ReadHeaderTimeout` (5s), `ReadTimeout` (2m),
+  `WriteTimeout` (2m), and `IdleTimeout` (120s) bound slow clients and defend
   against slowloris-style attacks.
 - **Body size limit** — request bodies are capped at 72 MiB (headroom for a
   base64-encoded 50 MiB video); larger uploads get `413`.
