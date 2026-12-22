@@ -1,8 +1,8 @@
 // Package broker defines the messaging port used to propagate log events
 // between nodes and provides in-memory and no-op implementations.
 //
-// Production deployments back this port with RabbitMQ for guaranteed delivery
-// of chat-state updates; the in-memory broker mirrors the same contract.
+// Production deployments back this port with RabbitMQ to propagate chat-state
+// updates between nodes; the in-memory broker mirrors the same contract.
 package broker
 
 import "sync"
