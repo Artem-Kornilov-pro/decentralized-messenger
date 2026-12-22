@@ -2,16 +2,16 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useChat } from './useChat'
-import { fetchHistory, sendPhoto, sendText, sendVideo } from '../api/client'
-import { openStream } from '../api/stream'
+import { fetchHistory, fetchTail, sendPhoto, sendText, sendVideo } from '../api/client'
+import { openStream, type StreamHandlers } from '../api/stream'
 import { sign } from '../crypto/ed25519'
 import { encrypt } from '../crypto/aesgcm'
 import type { Identity } from '../identity/types'
 import type { LogEntry } from '../api/types'
-import type { StreamEvent } from '../api/types'
 
 vi.mock('../api/client', () => ({
   fetchHistory: vi.fn(),
+  fetchTail: vi.fn(),
   sendText: vi.fn(),
   sendPhoto: vi.fn(),
   sendVideo: vi.fn(),
@@ -60,19 +60,18 @@ function entry(sequence: number): LogEntry {
   }
 }
 
-let streamHandlers: Map<string, (evt: StreamEvent) => void>
+let stream: StreamHandlers
 let closeStream: () => void
 
 beforeEach(() => {
-  streamHandlers = new Map()
   closeStream = vi.fn<() => void>()
   vi.mocked(sign).mockResolvedValue(new Uint8Array([9, 9, 9]))
   vi.mocked(encrypt).mockImplementation((_key, plaintext) =>
     Promise.resolve(new Uint8Array([...new Uint8Array(12), ...plaintext])),
   )
 
-  vi.mocked(openStream).mockImplementation((chatId, onEvent) => {
-    streamHandlers.set(chatId, onEvent)
+  vi.mocked(openStream).mockImplementation((_chatId, handlers) => {
+    stream = handlers
     return closeStream
   })
 })
@@ -81,228 +80,221 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
+const contentKey = new Uint8Array(32).fill(4)
+
+function page(sequences: number[], next_from: number | null = null) {
+  return { messages: sequences.map(entry), next_from }
+}
+
+/** Renders the hook on a chat whose last page is `tail` and waits for it. */
+async function loadedHook(tail: number[] = [], key: Uint8Array | null = null) {
+  vi.mocked(fetchTail).mockResolvedValueOnce(page(tail))
+  const { result } = renderHook(() => useChat('c1', identity, key))
+  await waitFor(() => expect(result.current.loaded).toBe(true))
+  return result
+}
+
+const sequences = (result: { current: ReturnType<typeof useChat> }) =>
+  result.current.messages.map((e) => e.sequence)
+
+function announce(sequence: number, chat_id = 'c1') {
+  return act(async () => {
+    stream.onEvent({ kind: 'entry_appended', chat_id, sequence, entry_hash: 'h' })
+  })
+}
+
 describe('useChat', () => {
-  it('loads history and marks caught up when next_from is null', async () => {
-    vi.mocked(fetchHistory).mockResolvedValueOnce({
-      messages: [entry(0), entry(1)],
-      next_from: null,
-    })
-
-    const { result } = renderHook(() => useChat('c1', identity))
-
-    await waitFor(() => expect(result.current.caughtUp).toBe(true))
-    expect(result.current.messages.map((e) => e.sequence)).toEqual([0, 1])
-    expect(fetchHistory).toHaveBeenCalledWith('c1', 0, 50)
-    // Only opens the live stream once caught up.
-    expect(openStream).toHaveBeenCalledTimes(1)
+  it('loads the end of the chat first', async () => {
+    const result = await loadedHook([7, 8])
+    expect(sequences(result)).toEqual([7, 8])
+    expect(result.current.hasEarlier).toBe(true)
+    expect(fetchTail).toHaveBeenCalledWith('c1', 50)
+    expect(fetchHistory).not.toHaveBeenCalled()
   })
 
-  it('pages forward through history before catching up', async () => {
-    vi.mocked(fetchHistory)
-      .mockResolvedValueOnce({ messages: [entry(0)], next_from: 1 })
-      .mockResolvedValueOnce({ messages: [entry(1)], next_from: null })
-
-    const { result } = renderHook(() => useChat('c1', identity))
-
-    await waitFor(() => expect(result.current.messages).toHaveLength(1))
-    expect(result.current.caughtUp).toBe(false)
-    expect(openStream).not.toHaveBeenCalled()
-
-    await act(() => result.current.loadMore())
-
-    expect(fetchHistory).toHaveBeenNthCalledWith(2, 'c1', 1, 50)
-    expect(result.current.caughtUp).toBe(true)
-    expect(result.current.messages.map((e) => e.sequence)).toEqual([0, 1])
+  it('follows next_from when the last page was cut short', async () => {
+    vi.mocked(fetchTail).mockResolvedValueOnce(page([0, 1], 2))
+    vi.mocked(fetchHistory).mockResolvedValueOnce(page([2]))
+    const { result } = renderHook(() => useChat('c1', identity, null))
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    expect(sequences(result)).toEqual([0, 1, 2])
+    expect(fetchHistory).toHaveBeenCalledWith('c1', 2, 50)
   })
 
-  it('fetches and appends new entries on a live entry_appended event', async () => {
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [entry(0)], next_from: null })
-    const { result } = renderHook(() => useChat('c1', identity))
-    await waitFor(() => expect(result.current.caughtUp).toBe(true))
+  it('loads earlier messages on request, up to the beginning', async () => {
+    const result = await loadedHook([60, 61])
+    vi.mocked(fetchHistory).mockResolvedValueOnce(page([10, 11], 12)).mockResolvedValueOnce(page([12], 60))
+    await act(() => result.current.loadEarlier())
+    expect(fetchHistory).toHaveBeenNthCalledWith(1, 'c1', 10, 50)
+    expect(fetchHistory).toHaveBeenNthCalledWith(2, 'c1', 12, 48)
+    expect(sequences(result)).toEqual([10, 11, 12, 60, 61])
 
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [entry(1)], next_from: null })
-    await act(async () => {
-      streamHandlers.get('c1')?.({ kind: 'entry_appended', chat_id: 'c1', sequence: 1, entry_hash: 'h' })
-      await Promise.resolve()
-    })
+    vi.mocked(fetchHistory).mockResolvedValueOnce(page([0], 10))
+    await act(() => result.current.loadEarlier())
+    expect(fetchHistory).toHaveBeenLastCalledWith('c1', 0, 10)
+    expect(result.current.hasEarlier).toBe(false)
+  })
 
-    await waitFor(() => expect(result.current.messages.map((e) => e.sequence)).toEqual([0, 1]))
+  it('fetches new entries when one is announced', async () => {
+    const result = await loadedHook([0])
+    vi.mocked(fetchHistory).mockResolvedValueOnce(page([1]))
+    await announce(1)
+    await waitFor(() => expect(sequences(result)).toEqual([0, 1]))
     expect(fetchHistory).toHaveBeenLastCalledWith('c1', 1, 50)
   })
 
-  it('ignores stream events for other chats or other kinds', async () => {
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [entry(0)], next_from: null })
-    const { result } = renderHook(() => useChat('c1', identity))
-    await waitFor(() => expect(result.current.caughtUp).toBe(true))
-
-    const callsBefore = vi.mocked(fetchHistory).mock.calls.length
-    await act(async () => {
-      streamHandlers.get('c1')?.({ kind: 'entry_appended', chat_id: 'other-chat', sequence: 1, entry_hash: 'h' })
-      streamHandlers.get('c1')?.({ kind: 'snapshot_created', chat_id: 'c1', sequence: 1, entry_hash: 'h' })
-      await Promise.resolve()
-    })
-
-    expect(fetchHistory).toHaveBeenCalledTimes(callsBefore)
+  it('folds announcements that arrive during a fetch into one more fetch', async () => {
+    const result = await loadedHook([0])
+    let finish: (p: ReturnType<typeof page>) => void = () => {}
+    vi.mocked(fetchHistory)
+      .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce(page([2, 3]))
+    await announce(1)
+    await announce(2)
+    await announce(3)
+    await act(async () => finish(page([1])))
+    await waitFor(() => expect(sequences(result)).toEqual([0, 1, 2, 3]))
+    expect(fetchHistory).toHaveBeenCalledTimes(2)
   })
 
-  it('dedupes entries that arrive via both the optimistic send and a live refetch', async () => {
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [], next_from: null })
-    const { result } = renderHook(() => useChat('c1', identity))
-    await waitFor(() => expect(result.current.caughtUp).toBe(true))
-
-    vi.mocked(sendText).mockResolvedValueOnce(entry(0))
-    await act(() => result.current.send('hello'))
-    expect(result.current.messages).toHaveLength(1)
-
-    // A WS-triggered refetch for the same range redelivers sequence 0.
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [entry(0)], next_from: null })
+  it('ignores events for other chats or other kinds', async () => {
+    await loadedHook([0])
+    await announce(1, 'other-chat')
     await act(async () => {
-      streamHandlers.get('c1')?.({ kind: 'entry_appended', chat_id: 'c1', sequence: 0, entry_hash: 'h' })
-      await Promise.resolve()
+      stream.onEvent({ kind: 'snapshot_created', chat_id: 'c1', sequence: 1, entry_hash: 'h' })
     })
-
-    expect(result.current.messages).toHaveLength(1)
+    expect(fetchHistory).not.toHaveBeenCalled()
   })
 
-  it('send() signs and submits the message, then appends the stored entry', async () => {
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [], next_from: null })
-    const { result } = renderHook(() => useChat('c1', identity))
-    await waitFor(() => expect(result.current.caughtUp).toBe(true))
+  it('catches up on what was missed after a reconnect', async () => {
+    const result = await loadedHook([0])
+    act(() => stream.onDisconnect?.())
+    expect(result.current.connection).toBe('reconnecting')
 
+    vi.mocked(fetchHistory).mockResolvedValueOnce(page([1, 2]))
+    await act(async () => stream.onOpen?.())
+    expect(result.current.connection).toBe('live')
+    await waitFor(() => expect(sequences(result)).toEqual([0, 1, 2]))
+  })
+
+  it('recovers from a failed first load once the stream connects', async () => {
+    vi.mocked(fetchTail).mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce(page([0]))
+    const { result } = renderHook(() => useChat('c1', identity, null))
+    await waitFor(() => expect(result.current.error).toBe('boom'))
+    expect(result.current.loaded).toBe(false)
+
+    await act(async () => stream.onOpen?.())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    expect(result.current.error).toBeNull()
+  })
+
+  it('signs and submits a message, then shows the stored entry', async () => {
+    const result = await loadedHook()
     vi.mocked(sendText).mockResolvedValueOnce(entry(0))
-    await act(() => result.current.send('hello'))
-
-    expect(sendText).toHaveBeenCalledTimes(1)
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await result.current.send('hello')
+    })
+    expect(ok).toBe(true)
     const [chatId, wire] = vi.mocked(sendText).mock.calls[0]
     expect(chatId).toBe('c1')
-    expect(wire.chat_id).toBe('c1')
-    expect(wire.sender_id).toBe('alice')
+    expect(wire).toMatchObject({ chat_id: 'c1', sender_id: 'alice', encrypted: false })
     expect(atob(wire.content)).toBe('hello')
     expect(wire.signature).toBeTruthy()
-    expect(result.current.messages).toHaveLength(1)
+    expect(sequences(result)).toEqual([0])
   })
 
-  it('surfaces an error from a failed history fetch', async () => {
-    vi.mocked(fetchHistory).mockRejectedValueOnce(new Error('boom'))
-    const { result } = renderHook(() => useChat('c1', identity))
-
-    await waitFor(() => expect(result.current.error).toBe('boom'))
+  it('encrypts text when the chat has a content key', async () => {
+    const result = await loadedHook([], contentKey)
+    vi.mocked(sendText).mockResolvedValueOnce(entry(0))
+    await act(() => result.current.send('secret'))
+    expect(encrypt).toHaveBeenCalledWith(contentKey, expect.anything())
+    const [, wire] = vi.mocked(sendText).mock.calls[0]
+    expect(wire.encrypted).toBe(true)
+    expect(atob(wire.content)).not.toBe('secret')
   })
 
-  it('surfaces an error from a failed send', async () => {
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [], next_from: null })
-    const { result } = renderHook(() => useChat('c1', identity))
-    await waitFor(() => expect(result.current.caughtUp).toBe(true))
-
-    vi.mocked(sendText).mockRejectedValueOnce(new Error('rejected'))
+  it('does not skip messages others wrote just before ours', async () => {
+    const result = await loadedHook([0])
+    vi.mocked(sendText).mockResolvedValueOnce(entry(3))
+    vi.mocked(fetchHistory).mockResolvedValueOnce(page([1, 2, 3]))
     await act(() => result.current.send('hello'))
+    await waitFor(() => expect(sequences(result)).toEqual([0, 1, 2, 3]))
+  })
 
+  it('reports a failed send so the draft can be kept', async () => {
+    const result = await loadedHook()
+    vi.mocked(sendText).mockRejectedValueOnce(new Error('rejected'))
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await result.current.send('hello')
+    })
+    expect(ok).toBe(false)
     expect(result.current.error).toBe('rejected')
   })
 
-  it('resets state and closes the previous stream when chatId changes', async () => {
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [entry(0)], next_from: null })
-    const { result, rerender } = renderHook(({ chatId }) => useChat(chatId, identity), {
+  it('rejects text above the limit without calling the API', async () => {
+    const result = await loadedHook()
+    await act(() => result.current.send('x'.repeat(64 * 1024 + 1)))
+    expect(result.current.error).toMatch(/longer than 64 KiB/)
+    expect(sendText).not.toHaveBeenCalled()
+  })
+
+  it('starts over when the chat changes', async () => {
+    vi.mocked(fetchTail).mockResolvedValueOnce(page([5])).mockResolvedValueOnce(page([0]))
+    const { result, rerender } = renderHook(({ chatId }) => useChat(chatId, identity, null), {
       initialProps: { chatId: 'c1' },
     })
-    await waitFor(() => expect(result.current.caughtUp).toBe(true))
-
-    vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [entry(0)], next_from: null })
+    await waitFor(() => expect(result.current.loaded).toBe(true))
     rerender({ chatId: 'c2' })
-
-    await waitFor(() => expect(fetchHistory).toHaveBeenLastCalledWith('c2', 0, 50))
-    // The old chat's stream is torn down at some point during the reset;
-    // exact effect-cleanup invocation count isn't the contract worth pinning
-    // down — what matters is that it happens, and that c2 gets a fresh one.
     expect(closeStream).toHaveBeenCalled()
-    await waitFor(() => expect(result.current.messages.map((e) => e.sequence)).toEqual([0]))
-    await waitFor(() => expect(openStream).toHaveBeenLastCalledWith('c2', expect.any(Function)))
+    await waitFor(() => expect(sequences(result)).toEqual([0]))
+    expect(fetchTail).toHaveBeenLastCalledWith('c2', 50)
+    expect(openStream).toHaveBeenLastCalledWith('c2', expect.anything())
   })
 
   describe('sendAttachment', () => {
-    const contentKey = new Uint8Array(32).fill(4)
-
-    function makeFile(name: string, type: string, size: number): File {
+    function makeFile(name: string, type: string, size = 1024): File {
       return new File([new Uint8Array(size)], name, { type })
     }
 
-    async function caughtUpHook() {
-      vi.mocked(fetchHistory).mockResolvedValueOnce({ messages: [], next_from: null })
-      const { result } = renderHook(() => useChat('c1', identity))
-      await waitFor(() => expect(result.current.caughtUp).toBe(true))
-      return result
-    }
-
-    it('encrypts and posts an image to /photos, appending the stored entry', async () => {
-      const result = await caughtUpHook()
-      const file = makeFile('cat.jpg', 'image/jpeg', 1024)
+    it('encrypts and posts an image to /photos', async () => {
+      const result = await loadedHook([], contentKey)
       vi.mocked(sendPhoto).mockResolvedValueOnce(entry(0))
-
-      await act(() => result.current.sendAttachment(file, contentKey))
-
+      await act(() => result.current.sendAttachment(makeFile('cat.jpg', 'image/jpeg')))
       expect(encrypt).toHaveBeenCalledWith(contentKey, expect.any(Uint8Array))
-      expect(sendPhoto).toHaveBeenCalledTimes(1)
       const [chatId, wire] = vi.mocked(sendPhoto).mock.calls[0]
       expect(chatId).toBe('c1')
-      expect(wire.content_type).toBe('image/jpeg')
-      expect(wire.filename).toBe('cat.jpg')
-      expect(wire.encrypted).toBe(true)
+      expect(wire).toMatchObject({ content_type: 'image/jpeg', filename: 'cat.jpg', encrypted: true })
       expect(sendVideo).not.toHaveBeenCalled()
-      expect(result.current.messages).toHaveLength(1)
+      expect(sequences(result)).toEqual([0])
     })
 
-    it('posts a video to /videos instead of /photos', async () => {
-      const result = await caughtUpHook()
-      const file = makeFile('clip.mp4', 'video/mp4', 1024)
+    it('posts a video to /videos', async () => {
+      const result = await loadedHook([], contentKey)
       vi.mocked(sendVideo).mockResolvedValueOnce(entry(0))
-
-      await act(() => result.current.sendAttachment(file, contentKey))
-
+      await act(() => result.current.sendAttachment(makeFile('clip.mp4', 'video/mp4')))
       expect(sendVideo).toHaveBeenCalledTimes(1)
       expect(sendPhoto).not.toHaveBeenCalled()
     })
 
-    it('rejects an oversize photo client-side without calling the API', async () => {
-      const result = await caughtUpHook()
-      const file = makeFile('huge.jpg', 'image/jpeg', 10 * 1024 * 1024 + 1)
-
-      await act(() => result.current.sendAttachment(file, contentKey))
-
-      expect(result.current.error).toMatch(/exceeds/)
-      expect(encrypt).not.toHaveBeenCalled()
-      expect(sendPhoto).not.toHaveBeenCalled()
-    })
-
-    it('rejects an oversize video client-side without calling the API', async () => {
-      const result = await caughtUpHook()
-      const file = makeFile('huge.mp4', 'video/mp4', 50 * 1024 * 1024 + 1)
-
-      await act(() => result.current.sendAttachment(file, contentKey))
-
-      expect(result.current.error).toMatch(/exceeds/)
-      expect(sendVideo).not.toHaveBeenCalled()
-    })
-
-    it('rejects an unsupported file type', async () => {
-      const result = await caughtUpHook()
-      const file = makeFile('doc.pdf', 'application/pdf', 1024)
-
-      await act(() => result.current.sendAttachment(file, contentKey))
-
-      expect(result.current.error).toMatch(/unsupported file type/)
+    it.each([
+      ['an oversize photo', makeFile('huge.jpg', 'image/jpeg', 10 * 1024 * 1024 + 1), /larger than 10 MiB/],
+      ['an oversize video', makeFile('huge.mp4', 'video/mp4', 50 * 1024 * 1024 + 1), /larger than 50 MiB/],
+      ['an unsupported type', makeFile('doc.pdf', 'application/pdf'), /only photos and videos/i],
+    ])('rejects %s without calling the API', async (_name, file, message) => {
+      const result = await loadedHook([], contentKey)
+      await act(() => result.current.sendAttachment(file))
+      expect(result.current.error).toMatch(message)
       expect(encrypt).not.toHaveBeenCalled()
       expect(sendPhoto).not.toHaveBeenCalled()
       expect(sendVideo).not.toHaveBeenCalled()
     })
 
-    it('surfaces an error if encryption fails', async () => {
-      const result = await caughtUpHook()
-      vi.mocked(encrypt).mockRejectedValueOnce(new Error('encrypt failed'))
-      const file = makeFile('cat.jpg', 'image/jpeg', 1024)
-
-      await act(() => result.current.sendAttachment(file, contentKey))
-
-      expect(result.current.error).toBe('encrypt failed')
+    it('never sends an attachment unencrypted', async () => {
+      const result = await loadedHook()
+      await act(() => result.current.sendAttachment(makeFile('cat.jpg', 'image/jpeg')))
+      expect(result.current.error).toMatch(/encryption key/)
       expect(sendPhoto).not.toHaveBeenCalled()
     })
   })

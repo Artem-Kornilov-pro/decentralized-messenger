@@ -199,24 +199,37 @@ type historyResponse struct {
 	NextFrom *uint64           `json:"next_from"`
 }
 
+// handleHistory pages forward from ?from=, or returns the last ?tail= messages.
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	chatID := r.PathValue("chatID")
+	query := r.URL.Query()
+	if query.Has("tail") && (query.Has("from") || query.Has("limit")) {
+		writeError(w, http.StatusBadRequest, "'tail' cannot be combined with 'from' or 'limit'")
+		return
+	}
 
 	from, err := parseUintQuery(r, "from", 0)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid 'from' parameter")
 		return
 	}
-	limit, err := parseUintQuery(r, "limit", defaultHistoryLimit)
-	if err != nil || limit == 0 {
-		writeError(w, http.StatusBadRequest, "invalid 'limit' parameter")
+	countParam := "limit"
+	if query.Has("tail") {
+		countParam = "tail"
+	}
+	count, err := parseUintQuery(r, countParam, defaultHistoryLimit)
+	if err != nil || count == 0 {
+		writeError(w, http.StatusBadRequest, "invalid '"+countParam+"' parameter")
 		return
 	}
-	if limit > maxHistoryLimit {
-		limit = maxHistoryLimit
-	}
+	limit := int(min(count, maxHistoryLimit))
 
-	page, err := s.svc.History(chatID, from, int(limit))
+	var page chatlog.Page
+	if countParam == "tail" {
+		page, err = s.svc.Tail(chatID, limit)
+	} else {
+		page, err = s.svc.History(chatID, from, limit)
+	}
 	if err != nil {
 		writeServiceError(w, r, err)
 		return

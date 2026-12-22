@@ -129,11 +129,14 @@ Response `201 Created` — a log entry:
 
 ### `GET /chats/{chatID}/messages`
 
-Paginated history. Query params: `from` (start sequence, default `0`) and
-`limit` (default `50`, max `200`).
+Paginated history, oldest first. Query params:
+
+- `from` (start sequence, default `0`) and `limit` (default `50`, max `200`), or
+- `tail` (max `200`) for the last messages of the chat.
 
 ```bash
 curl -s "$BASE/chats/demo/messages?from=0&limit=50"
+curl -s "$BASE/chats/demo/messages?tail=50"
 ```
 
 ```json

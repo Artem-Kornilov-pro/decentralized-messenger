@@ -1,19 +1,17 @@
 import { useState } from 'react'
-import { verifyChat } from '../api/client'
 import { useTranslation } from '../i18n/LanguageContext'
+import { verifyChat, type ChatVerification } from './verifyChat'
 
 interface Props {
   chatId: string
 }
 
 type Status =
-  | { kind: 'idle' }
-  | { kind: 'checking' }
-  | { kind: 'done'; valid: boolean; entries: number; reason?: string }
+  | { kind: 'idle' | 'checking' }
+  | { kind: 'done'; result: ChatVerification }
   | { kind: 'error'; message: string }
 
-/** Walks the full hash chain and every signature server-side via GET
- * /chats/{chatID}/verify, and reports the result. */
+/** Downloads the full log and verifies it in the browser. */
 export function ChatVerifyBar({ chatId }: Props) {
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const { t } = useTranslation()
@@ -21,8 +19,7 @@ export function ChatVerifyBar({ chatId }: Props) {
   const check = async () => {
     setStatus({ kind: 'checking' })
     try {
-      const result = await verifyChat(chatId)
-      setStatus({ kind: 'done', valid: result.valid, entries: result.entries, reason: result.reason })
+      setStatus({ kind: 'done', result: await verifyChat(chatId) })
     } catch (err) {
       setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) })
     }
@@ -38,14 +35,21 @@ export function ChatVerifyBar({ chatId }: Props) {
       >
         {status.kind === 'checking' ? t('chatVerify.checking') : t('chatVerify.button')}
       </button>
-      {status.kind === 'done' && (
-        <span className={status.valid ? 'chat-verify-valid' : 'chat-verify-invalid'}>
-          {status.valid
-            ? t('chatVerify.valid', { entries: status.entries })
-            : t('chatVerify.invalid', { reason: status.reason ?? t('verify.unknownReason') })}
-        </span>
-      )}
-      {status.kind === 'error' && <span className="chat-verify-invalid">{status.message}</span>}
+      {status.kind === 'done' &&
+        (status.result.valid ? (
+          <span className="verify-valid">
+            ✓ {t('chatVerify.valid', { entries: status.result.entries })}
+          </span>
+        ) : (
+          <span className="verify-invalid" role="alert">
+            ✗{' '}
+            {t('chatVerify.invalid', {
+              sequence: status.result.sequence,
+              reason: t(`verify.failure.${status.result.failure}`),
+            })}
+          </span>
+        ))}
+      {status.kind === 'error' && <span className="verify-invalid">{status.message}</span>}
     </div>
   )
 }

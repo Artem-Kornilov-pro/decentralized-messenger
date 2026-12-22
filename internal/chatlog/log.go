@@ -324,6 +324,22 @@ func (l *Log) History(chatID string, from uint64, limit int) (Page, error) {
 	return page, err
 }
 
+// Tail returns the last limit entries, in order.
+func (l *Log) Tail(chatID string, limit int) (Page, error) {
+	tip, err := l.store.Tip(chatID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return Page{Entries: []models.LogEntry{}}, nil
+	}
+	if err != nil {
+		return Page{}, err
+	}
+	var from uint64
+	if count := tip.Sequence + 1; count > uint64(limit) {
+		from = count - uint64(limit)
+	}
+	return l.History(chatID, from, limit)
+}
+
 // Entry returns a single log entry by its sequence number.
 func (l *Log) Entry(chatID string, sequence uint64) (models.LogEntry, error) {
 	return l.store.Entry(chatID, sequence)

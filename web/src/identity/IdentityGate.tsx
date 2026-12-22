@@ -27,12 +27,14 @@ export function IdentityGate({ onCreate }: Props) {
 
   return (
     <form className="identity-gate" onSubmit={submit}>
-      <h1>decentralized-messenger</h1>
+      <h1>Decentralized Messenger</h1>
       <p>{t('identity.description')}</p>
       <input
         value={senderId}
         onChange={(e) => setSenderId(e.target.value)}
         placeholder={t('identity.placeholder')}
+        aria-label={t('identity.placeholder')}
+        maxLength={40}
         autoFocus
       />
       <button type="submit" disabled={busy || senderId.trim() === ''}>

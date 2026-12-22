@@ -12,7 +12,7 @@ describe('ContentKeyPanel', () => {
   it('shows a "no key" message and no copy field when there is no key', () => {
     render(<ContentKeyPanel contentKey={null} onGenerate={vi.fn()} onSetFromBase64={vi.fn()} />)
 
-    expect(screen.getByText(/no encryption key set/i)).toBeInTheDocument()
+    expect(screen.getByText(/no key is set/i)).toBeInTheDocument()
     expect(screen.queryByLabelText('encryption key')).not.toBeInTheDocument()
   })
 
@@ -57,8 +57,23 @@ describe('ContentKeyPanel', () => {
     await userEvent.type(input, 'bad-key')
     await userEvent.click(screen.getByRole('button', { name: /^use$/i }))
 
-    expect(screen.getByText(/must decode to 32 bytes/)).toBeInTheDocument()
+    expect(screen.getByText(/not a valid key/)).toBeInTheDocument()
     expect(input).toHaveValue('bad-key')
+  })
+
+  it('asks before replacing a key and keeps it when declined', async () => {
+    const onGenerate = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    render(
+      <ContentKeyPanel contentKey={new Uint8Array(32)} onGenerate={onGenerate} onSetFromBase64={vi.fn()} />,
+    )
+    const button = screen.getByRole('button', { name: /generate new key/i })
+
+    await userEvent.click(button)
+    expect(onGenerate).not.toHaveBeenCalled()
+    await userEvent.click(button)
+    expect(onGenerate).toHaveBeenCalledTimes(1)
+    confirm.mockRestore()
   })
 
   it('disables Use until something is pasted', () => {

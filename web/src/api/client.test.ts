@@ -3,11 +3,10 @@ import {
   ApiRequestError,
   fetchHistory,
   fetchProof,
+  fetchTail,
   sendPhoto,
   sendText,
   sendVideo,
-  verifyChat,
-  verifyMessage,
 } from './client'
 import type { SignedMessageJSON } from '../crypto/signedMessage'
 
@@ -74,26 +73,39 @@ describe('api client', () => {
     expect(url).toBe('/chats/demo/messages?from=5&limit=10')
   })
 
-  it('fetches a single message verification result', async () => {
-    const result = { sequence: 3, valid: true }
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(result))
-
-    const got = await verifyMessage('demo', 3)
-
-    expect(got).toEqual(result)
-    const [url] = vi.mocked(fetch).mock.calls[0]
-    expect(url).toBe('/chats/demo/messages/3/verify')
+  it('fetches the end of a chat with the tail query param', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ messages: [], next_from: null }))
+    await fetchTail('a b', 20)
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/chats/a%20b/messages?tail=20')
   })
 
-  it('fetches a whole-chat verification result', async () => {
-    const result = { valid: false, entries: 5, reason: 'broken chain at seq 2' }
-    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(result))
+  it('waits and retries when the node rate-limits the client', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(jsonResponse({ error: 'rate limit exceeded' }, 429))
+        .mockResolvedValueOnce(jsonResponse({ messages: [], next_from: null }))
+      const page = fetchHistory('demo', 0)
+      await vi.runAllTimersAsync()
+      expect((await page).messages).toEqual([])
+      expect(fetch).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
-    const got = await verifyChat('demo')
-
-    expect(got).toEqual(result)
-    const [url] = vi.mocked(fetch).mock.calls[0]
-    expect(url).toBe('/chats/demo/verify')
+  it('gives up after repeated rate limiting', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(fetch).mockImplementation(() =>
+        Promise.resolve(jsonResponse({ error: 'rate limit exceeded' }, 429)),
+      )
+      const page = expect(fetchHistory('demo', 0)).rejects.toMatchObject({ status: 429 })
+      await vi.runAllTimersAsync()
+      await page
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('fetches a Merkle inclusion proof', async () => {
