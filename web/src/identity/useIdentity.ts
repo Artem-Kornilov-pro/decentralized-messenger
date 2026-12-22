@@ -14,10 +14,15 @@ export function useIdentity() {
     return next
   }, [])
 
+  const restoreIdentity = useCallback((restored: Identity) => {
+    saveIdentity(restored)
+    setIdentity(restored)
+  }, [])
+
   const resetIdentity = useCallback(() => {
     clearIdentity()
     setIdentity(null)
   }, [])
 
-  return { identity, createIdentity, resetIdentity }
+  return { identity, createIdentity, restoreIdentity, resetIdentity }
 }

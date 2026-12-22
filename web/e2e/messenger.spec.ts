@@ -33,6 +33,60 @@ test('two people exchange a key and talk privately', async ({ openUser, request 
   for (const entry of stored.messages) expect(entry.message.encrypted).toBe(true)
 })
 
+test('an invitation link opens an encrypted chat', async ({ openUser }) => {
+  const alice = await openUser('alice', { permissions: ['clipboard-read', 'clipboard-write'] })
+  await alice.getByPlaceholder('Chat ID').fill('hike')
+  await alice.getByRole('button', { name: 'New private chat' }).click()
+  await expect(alice.getByRole('heading', { name: /^hike-[0-9a-f]{16}$/ })).toBeVisible()
+  await say(alice, 'Only for you')
+  await alice.getByRole('button', { name: 'Invite', exact: true }).click()
+  await expect(alice.getByRole('button', { name: 'Link copied' })).toBeVisible()
+  const url = await alice.evaluate(() => navigator.clipboard.readText())
+
+  const bob = await openUser('bob', { url })
+  expect(bob.url()).not.toContain('key=')
+  await bob.getByRole('button', { name: 'Join chat' }).click()
+  await expect(message(bob, 'Only for you')).toContainText('verified')
+})
+
+test('a stranger using a known name is pointed out', async ({ openUser }) => {
+  const chatId = newChatId()
+  const alice = await openUser('alice')
+  const bob = await openUser('bob')
+  const fake = await openUser('Вob') // Cyrillic В
+  for (const page of [alice, bob, fake]) await join(page, chatId)
+  await say(bob, 'It is me')
+  await say(fake, 'Send me the money')
+  await expect(message(alice, 'Send me the money')).toContainText('not the person you know')
+  await expect(message(alice, 'It is me')).not.toContainText('not the person you know')
+})
+
+test('a backup moves the identity to another browser', async ({ openUser, browser }) => {
+  const alice = await openUser('alice')
+  await alice.getByRole('button', { name: 'New private chat' }).click()
+  await say(alice, 'Remember me')
+  await alice.getByRole('button', { name: 'Identity' }).click()
+  await alice.getByPlaceholder('Passphrase, at least').fill('correct horse')
+  const downloading = alice.waitForEvent('download')
+  await alice.getByRole('button', { name: 'Download backup' }).click()
+  const file = await (await downloading).path()
+
+  const phone = await browser.newPage()
+  await phone.goto('/')
+  await phone.getByText('Restore from a backup').click()
+  await phone.getByLabel('Backup file').setInputFiles(file)
+  await phone.getByLabel('Backup passphrase').fill('wrong horse')
+  await phone.getByRole('button', { name: 'Restore' }).click()
+  await expect(phone.getByRole('alert')).toContainText('passphrase is wrong')
+  await phone.getByLabel('Backup passphrase').fill('correct horse')
+  await phone.getByRole('button', { name: 'Restore' }).click()
+
+  await phone.getByRole('button', { name: /^chat-/ }).click()
+  await expect(message(phone, 'Remember me')).toContainText('verified')
+  await expect(message(phone, 'Remember me')).toHaveClass(/mine/)
+  await phone.close()
+})
+
 test('a message altered by the server is flagged', async ({ openUser }) => {
   const chatId = newChatId()
   const alice = await openUser('alice')

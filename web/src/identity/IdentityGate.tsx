@@ -26,7 +26,7 @@ export function IdentityGate({ onCreate }: Props) {
   }
 
   return (
-    <form className="identity-gate" onSubmit={submit}>
+    <form className="identity-form" onSubmit={submit}>
       <h1>Decentralized Messenger</h1>
       <p>{t('identity.description')}</p>
       <input

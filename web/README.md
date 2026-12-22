@@ -16,8 +16,9 @@ Start a node first with `go run ./cmd/messenger` from the repository root.
 
 | Folder | Contents |
 |--------|----------|
-| `src/identity` | Name, Ed25519 key pair and fingerprint, kept in local storage |
-| `src/chats` | List of joined chats, kept in local storage |
+| `src/identity` | Name, Ed25519 key pair and fingerprint, encrypted backups |
+| `src/chats` | List of joined chats, invitation links |
+| `src/contacts` | Which key uses which name, and warnings about impostors |
 | `src/chat` | Messages, attachments, encryption key panel, verification |
 | `src/crypto` | Signing, AES-GCM, hash chain and Merkle proof checks |
 | `src/api` | HTTP client and WebSocket stream |
@@ -26,6 +27,8 @@ Start a node first with `go run ./cmd/messenger` from the repository root.
 `src/crypto` must produce exactly the bytes that the Go code signs and hashes.
 `src/crypto/testdata/interop.json` holds shared test vectors, which both test
 suites check.
+
+Everything the client remembers lives in local storage under `messenger.*`.
 
 In production the app is built by `Dockerfile` and served by nginx, configured
 in `nginx.conf.template`.

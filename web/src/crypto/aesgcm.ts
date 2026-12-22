@@ -1,7 +1,7 @@
 // AES-256-GCM encryption for messages and attachments, mirroring
 // internal/crypto/encrypt.go. The server only ever stores ciphertext — it
 // never sees the content key, the same way it never sees a private key.
-const CONTENT_KEY_SIZE = 32
+export const CONTENT_KEY_SIZE = 32
 const NONCE_SIZE = 12
 
 // TypeScript's DOM lib types Web Crypto's BufferSource as backed strictly by

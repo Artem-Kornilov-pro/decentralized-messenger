@@ -26,6 +26,13 @@ TypeScript.
   rewrites messages people have seen is caught.
 - **Verification on the client.** The browser checks each message it shows, can
   check a whole chat, and can verify a Merkle proof for a single message.
+- **Invitation links.** One click creates an encrypted chat with an unguessable
+  ID. The link carries the key after `#`, the part browsers never send to the
+  server.
+- **Known contacts.** The browser remembers which key uses which name and warns
+  when somebody else turns up under it, even with look-alike letters.
+- **Encrypted backups** move an identity, its chats and contacts to another
+  browser.
 - **Live updates** over WebSocket, with automatic reconnection.
 - **Several nodes** can serve the same chats at once without forking the log.
 - **English and Russian** interface, light and dark theme, mobile layout.
@@ -45,9 +52,8 @@ initialises.
 
 To try a conversation, open a second browser profile or a private window:
 
-1. Pick a name in each window and join the same chat ID.
-2. In the first window, open the encryption panel, generate a key and copy it.
-3. Paste the key into the second window.
+1. Pick a name, press **New private chat**, then **Invite** to copy a link.
+2. Open the link in the second window, pick another name and join.
 
 `make compose-down` stops the stack and keeps the data; `make compose-clean`
 deletes the data too.
@@ -104,13 +110,15 @@ This is a learning project and has not been audited. Its known limits:
 
 - **Unseen messages can be withheld.** A server can hide a new message from
   people who have not read it yet, until someone who has read it replies.
-- **Names are not unique.** Anyone can call themselves "alice". Compare the
-  fingerprint shown next to the name.
+- **Names are not unique.** Anyone can call themselves "alice". You are warned if
+  you already know another alice, but only comparing keys in person proves who
+  the first one is: click the code next to the name.
 - **Chats have no access control.** Anyone who knows a chat ID can read its
-  unencrypted messages and post to it. Set a chat key for anything private.
-- **Keys are simple.** Participants pass the chat key to each other themselves,
-  it does not rotate, and there is no forward secrecy. Keys are kept in the
-  browser's local storage.
+  unencrypted messages and post to it. Private chats get a random ID and a key;
+  a chat with an ID you made up has neither.
+- **Keys are simple.** Whoever has the invitation link can read the chat, past
+  messages included. The key does not rotate, and there is no forward secrecy.
+  Keys are kept unencrypted in the browser's local storage.
 - **Metadata is visible.** The server sees names, times, file names and sizes.
 - **Nodes share one database.** They trust the same ScyllaDB cluster rather than
   replicating independently, so the trust is decentralized, not the storage.

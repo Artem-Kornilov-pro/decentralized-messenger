@@ -27,6 +27,43 @@
   color: var(--text-muted);
 }
 
+/* Invitations, contacts and the user's own identity */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+p.card {
+  display: block;
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.card-actions input {
+  flex: 1 1 14rem;
+}
+
+.full-fingerprint {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+
+.warning,
+button.danger {
+  color: var(--danger);
+}
+
 /* Top bar */
 
 .topbar {
@@ -81,6 +118,21 @@
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
+}
+
+.identity-form,
+.restore form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.restore summary {
+  cursor: pointer;
+}
+
+.restore form {
+  margin-top: 0.75rem;
 }
 
 .identity-gate h1 {
@@ -166,6 +218,11 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  overflow-y: auto; /* low windows with a card open */
+}
+
+.chat-view > :not(.message-list) {
+  flex-shrink: 0;
 }
 
 .chat-header {
@@ -193,8 +250,16 @@
   content: '● ';
 }
 
-.chat-verify-bar {
+.chat-tools {
   margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.chat-verify-bar {
   display: flex;
   flex-wrap: wrap;
   flex-direction: row-reverse;
@@ -311,6 +376,9 @@
   padding: 0;
   border: none;
   background: none;
+}
+
+.link-button:not(.fingerprint) {
   color: var(--accent);
 }
 
@@ -389,5 +457,14 @@
 
   .message {
     max-width: 92%;
+  }
+
+  .composer {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .composer input {
+    flex-basis: 100%;
   }
 }

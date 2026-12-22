@@ -6,13 +6,15 @@ interface Props {
   activeChatId: string | null
   onSelect: (chatId: string) => void
   onJoin: (chatId: string) => void
+  /** Creates an encrypted chat with an unguessable ID based on the given name. */
+  onCreate: (name: string) => void
   onLeave: (chatId: string) => void
 }
 
 /** Sidebar of chats the user has joined, plus a form to join (or implicitly
  * create) another by ID. Membership is a local convenience only — the server
  * has no concept of it. */
-export function ChatList({ chatIds, activeChatId, onSelect, onJoin, onLeave }: Props) {
+export function ChatList({ chatIds, activeChatId, onSelect, onJoin, onCreate, onLeave }: Props) {
   const [draft, setDraft] = useState('')
   const { t } = useTranslation()
 
@@ -33,12 +35,22 @@ export function ChatList({ chatIds, activeChatId, onSelect, onJoin, onLeave }: P
           onChange={(e) => setDraft(e.target.value)}
           placeholder={t('chatList.joinPlaceholder')}
           aria-label={t('chatList.joinPlaceholder')}
-          maxLength={60}
+          maxLength={100}
         />
         <button type="submit" disabled={draft.trim() === ''}>
           {t('chatList.join')}
         </button>
       </form>
+      <button
+        type="button"
+        onClick={() => {
+          onCreate(draft)
+          setDraft('')
+        }}
+        title={t('chatList.createTitle')}
+      >
+        {t('chatList.create')}
+      </button>
       <p className="hint">{t('chatList.hint')}</p>
 
       {chatIds.length === 0 ? (

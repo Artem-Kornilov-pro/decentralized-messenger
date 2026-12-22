@@ -7,7 +7,7 @@ import { ChatList } from './ChatList'
 describe('ChatList', () => {
   it('shows a placeholder when there are no chats yet', () => {
     render(
-      <ChatList chatIds={[]} activeChatId={null} onSelect={vi.fn()} onJoin={vi.fn()} onLeave={vi.fn()} />,
+      <ChatList chatIds={[]} activeChatId={null} onSelect={vi.fn()} onJoin={vi.fn()} onCreate={vi.fn()} onLeave={vi.fn()} />,
     )
     expect(screen.getByText(/no chats yet/i)).toBeInTheDocument()
   })
@@ -18,7 +18,7 @@ describe('ChatList', () => {
         chatIds={['a', 'b']}
         activeChatId="b"
         onSelect={vi.fn()}
-        onJoin={vi.fn()}
+        onJoin={vi.fn()} onCreate={vi.fn()}
         onLeave={vi.fn()}
       />,
     )
@@ -33,7 +33,7 @@ describe('ChatList', () => {
         chatIds={['a', 'b']}
         activeChatId={null}
         onSelect={onSelect}
-        onJoin={vi.fn()}
+        onJoin={vi.fn()} onCreate={vi.fn()}
         onLeave={vi.fn()}
       />,
     )
@@ -48,7 +48,7 @@ describe('ChatList', () => {
         chatIds={['a']}
         activeChatId={null}
         onSelect={vi.fn()}
-        onJoin={vi.fn()}
+        onJoin={vi.fn()} onCreate={vi.fn()}
         onLeave={onLeave}
       />,
     )
@@ -59,7 +59,7 @@ describe('ChatList', () => {
   it('joins the trimmed chat ID from the form and clears it', async () => {
     const onJoin = vi.fn()
     render(
-      <ChatList chatIds={[]} activeChatId={null} onSelect={vi.fn()} onJoin={onJoin} onLeave={vi.fn()} />,
+      <ChatList chatIds={[]} activeChatId={null} onSelect={vi.fn()} onJoin={onJoin} onCreate={vi.fn()} onLeave={vi.fn()} />,
     )
     const input = screen.getByPlaceholderText(/chat id/i)
     await userEvent.type(input, '  demo  ')
@@ -71,7 +71,7 @@ describe('ChatList', () => {
 
   it('disables Join until there is a non-blank draft', () => {
     render(
-      <ChatList chatIds={[]} activeChatId={null} onSelect={vi.fn()} onJoin={vi.fn()} onLeave={vi.fn()} />,
+      <ChatList chatIds={[]} activeChatId={null} onSelect={vi.fn()} onJoin={vi.fn()} onCreate={vi.fn()} onLeave={vi.fn()} />,
     )
     expect(screen.getByRole('button', { name: /join/i })).toBeDisabled()
   })

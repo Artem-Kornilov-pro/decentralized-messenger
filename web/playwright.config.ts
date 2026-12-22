@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test'
 
-// Without E2E_BASE_URL the tests start their own in-memory node and dev server.
+// Without E2E_BASE_URL the tests start their own in-memory node and serve the built app.
 // Set it to run them against a stack that is already up, e.g. the compose one.
 const externalUrl = process.env.E2E_BASE_URL
 
@@ -29,7 +29,7 @@ export default defineConfig({
           stderr: 'ignore', // request logs
         },
         {
-          command: 'npx vite --port 5174 --strictPort',
+          command: 'npm run build && npx vite preview --port 5174 --strictPort',
           env: { API_PROXY_TARGET: 'http://127.0.0.1:8090' },
           url: 'http://localhost:5174',
         },
