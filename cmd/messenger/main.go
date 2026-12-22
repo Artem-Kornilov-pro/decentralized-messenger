@@ -8,9 +8,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -57,11 +58,13 @@ func main() {
 	rateLimitRPS := flag.Float64("rate-limit-rps", 5, "requests per second allowed per client IP; 0 disables rate limiting")
 	rateLimitBurst := flag.Int("rate-limit-burst", 20, "burst size for the per-IP rate limiter")
 	healthcheck := flag.Bool("healthcheck", false, "probe the node running at -addr and exit 0 if it is healthy")
+	trustedProxies := flag.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "comma-separated IPs or CIDRs whose X-Forwarded-For header is trusted")
 	flag.Parse()
+	setUpLogging(os.Getenv("LOG_FORMAT"))
 
 	if *healthcheck {
 		if err := probeHealth(*addr); err != nil {
-			log.Fatalf("unhealthy: %v", err)
+			fatal("unhealthy", err)
 		}
 		return
 	}
@@ -73,22 +76,59 @@ func main() {
 
 	if *demo {
 		if err := runDemo(svc); err != nil {
-			log.Fatalf("demo failed: %v", err)
+			fatal("demo failed", err)
 		}
 		return
 	}
 
-	var opts []api.Option
+	proxies, err := parsePrefixes(*trustedProxies)
+	if err != nil {
+		fatal("invalid -trusted-proxies", err)
+	}
+	opts := []api.Option{api.WithTrustedProxies(proxies)}
 	if *rateLimitRPS > 0 {
 		opts = append(opts, api.WithRateLimit(ratelimit.New(*rateLimitRPS, *rateLimitBurst, rateLimitIdleTimeout)))
-		log.Printf("rate limit: %.1f req/s, burst %d, per client IP", *rateLimitRPS, *rateLimitBurst)
+		slog.Info("rate limit enabled", "rps", *rateLimitRPS, "burst", *rateLimitBurst)
 	} else {
-		log.Print("rate limit: disabled")
+		slog.Info("rate limit disabled")
 	}
 
 	if err := serve(*addr, api.NewServer(svc, opts...).Handler()); err != nil {
-		log.Fatalf("server error: %v", err)
+		fatal("server failed", err)
 	}
+}
+
+// setUpLogging switches to JSON lines when format is "json", for log collectors.
+func setUpLogging(format string) {
+	if format == "json" {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	}
+}
+
+func fatal(msg string, err error) {
+	slog.Error(msg, "error", err)
+	os.Exit(1)
+}
+
+// parsePrefixes parses a comma-separated list of IPs and CIDRs.
+func parsePrefixes(list string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, item := range strings.Split(list, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if addr, err := netip.ParseAddr(item); err == nil {
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+			continue
+		}
+		prefix, err := netip.ParsePrefix(item)
+		if err != nil {
+			return nil, err
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes, nil
 }
 
 // serve runs the HTTP server with hardened timeouts and shuts it down
@@ -116,7 +156,7 @@ func serve(addr string, handler http.Handler) error {
 func runUntilShutdown(ctx context.Context, srv *http.Server) error {
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("messenger node listening on %s", srv.Addr)
+		slog.Info("node is listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -126,13 +166,13 @@ func runUntilShutdown(ctx context.Context, srv *http.Server) error {
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		log.Print("shutdown signal received, draining connections")
+		slog.Info("shutting down, draining connections")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("graceful shutdown: %w", err)
 		}
-		log.Print("shutdown complete")
+		slog.Info("shutdown complete")
 		return nil
 	}
 }
@@ -142,7 +182,7 @@ func runUntilShutdown(ctx context.Context, srv *http.Server) error {
 func buildStorage() storage.Storage {
 	hosts := os.Getenv("SCYLLA_HOSTS")
 	if hosts == "" {
-		log.Print("storage: using in-memory store")
+		slog.Info("storage ready", "adapter", "memory")
 		return storage.NewInMemoryStorage()
 	}
 	cfg := storage.ScyllaConfig{
@@ -153,7 +193,7 @@ func buildStorage() storage.Storage {
 	if raw := os.Getenv("SCYLLA_REPLICATION_FACTOR"); raw != "" {
 		rf, err := strconv.Atoi(raw)
 		if err != nil {
-			log.Fatalf("storage: SCYLLA_REPLICATION_FACTOR must be a number, got %q", raw)
+			fatal("invalid SCYLLA_REPLICATION_FACTOR", err)
 		}
 		cfg.ReplicationFactor = rf
 	}
@@ -161,9 +201,9 @@ func buildStorage() storage.Storage {
 		return storage.NewScylla(cfg)
 	})
 	if err != nil {
-		log.Fatalf("storage: %v", err)
+		fatal("storage is unavailable", err)
 	}
-	log.Printf("storage: using ScyllaDB keyspace %q at %s", cfg.Keyspace, hosts)
+	slog.Info("storage ready", "adapter", "scylladb", "hosts", hosts, "keyspace", cfg.Keyspace)
 	return s
 }
 
@@ -171,7 +211,7 @@ func buildStorage() storage.Storage {
 func buildCache() cache.Cache {
 	addr := os.Getenv("REDIS_ADDR")
 	if addr == "" {
-		log.Print("cache: using in-memory cache")
+		slog.Info("cache ready", "adapter", "memory")
 		return cache.NewInMemory()
 	}
 	r := cache.NewRedis(addr, os.Getenv("REDIS_PASSWORD"), 0, time.Hour)
@@ -180,9 +220,9 @@ func buildCache() cache.Cache {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := r.Ping(ctx); err != nil {
-		log.Printf("cache: Redis at %s is not reachable yet: %v", addr, err)
+		slog.Warn("cache is not reachable yet", "adapter", "redis", "addr", addr, "error", err)
 	} else {
-		log.Printf("cache: using Redis at %s", addr)
+		slog.Info("cache ready", "adapter", "redis", "addr", addr)
 	}
 	return r
 }
@@ -191,16 +231,16 @@ func buildCache() cache.Cache {
 func buildBroker() broker.Broker {
 	rawURL := os.Getenv("RABBITMQ_URL")
 	if rawURL == "" {
-		log.Print("broker: using in-memory broker")
+		slog.Info("broker ready", "adapter", "memory")
 		return broker.NewInMemory()
 	}
 	b, err := connectWithRetry("RabbitMQ", connectTimeout, connectRetryDelay, func() (*broker.RabbitMQ, error) {
 		return broker.NewRabbitMQ(rawURL)
 	})
 	if err != nil {
-		log.Fatalf("broker: %v", err)
+		fatal("broker is unavailable", err)
 	}
-	log.Printf("broker: using RabbitMQ at %s", redactURL(rawURL))
+	slog.Info("broker ready", "adapter", "rabbitmq", "url", redactURL(rawURL))
 	return b
 }
 
@@ -216,7 +256,7 @@ func connectWithRetry[T any](name string, timeout, delay time.Duration, connect 
 			var zero T
 			return zero, fmt.Errorf("connect %s: %w", name, err)
 		}
-		log.Printf("waiting for %s: %v", name, err)
+		slog.Info("waiting for dependency", "name", name, "error", err)
 		time.Sleep(delay)
 	}
 }

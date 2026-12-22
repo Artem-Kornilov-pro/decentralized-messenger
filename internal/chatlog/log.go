@@ -6,7 +6,7 @@ package chatlog
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -112,7 +112,7 @@ func (l *Log) Append(msg models.SignedMessage) (models.LogEntry, error) {
 		// The message is already stored, so a failure here must not be reported
 		// as a failed append. ProveInclusion seals missed snapshots on demand.
 		if err := l.sealSnapshots(msg.ChatID, entry.Sequence); err != nil {
-			log.Printf("chatlog: seal snapshot for chat %q: %v", msg.ChatID, err)
+			slog.Error("could not seal snapshot; it will be retried", "error", err)
 		}
 	}
 	return entry, nil
@@ -155,7 +155,7 @@ func (l *Log) appendToTip(msg models.SignedMessage) (models.LogEntry, error) {
 // log itself, so a lost event delays an update but never loses a message.
 func (l *Log) publish(evt broker.Event) {
 	if err := l.broker.Publish(evt); err != nil {
-		log.Printf("chatlog: publish %s for chat %q: %v", evt.Kind, evt.ChatID, err)
+		slog.Warn("could not publish event", "kind", evt.Kind, "error", err)
 	}
 }
 
