@@ -4,9 +4,9 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"log"
-	"net"
+	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -35,9 +35,8 @@ const (
 )
 
 // CheckOrigin is permissive: this project has no auth/session model to
-// protect (the same trust boundary already accepted for chatID access, and
-// documented for X-Forwarded-For in the rate limiter), and a browser
-// frontend served from a different origin/port than the API (e.g. a Vite
+// protect (the same trust boundary already accepted for chatID access), and a
+// browser frontend served from a different origin/port than the API (e.g. a Vite
 // dev server) must be able to open this connection. Revisit if this node is
 // ever exposed beyond trusted/local deployments.
 var upgrader = websocket.Upgrader{
@@ -52,8 +51,9 @@ const (
 
 // Server wires the Messenger service to HTTP handlers.
 type Server struct {
-	svc     *service.Messenger
-	limiter *ratelimit.Limiter
+	svc            *service.Messenger
+	limiter        *ratelimit.Limiter
+	trustedProxies []netip.Prefix
 }
 
 // Option configures a Server.
@@ -64,6 +64,12 @@ type Option func(*Server)
 // without rate limiting (the default — existing callers are unaffected).
 func WithRateLimit(l *ratelimit.Limiter) Option {
 	return func(s *Server) { s.limiter = l }
+}
+
+// WithTrustedProxies makes the server take the client address from
+// X-Forwarded-For on requests that arrive from one of the given networks.
+func WithTrustedProxies(prefixes []netip.Prefix) Option {
+	return func(s *Server) { s.trustedProxies = prefixes }
 }
 
 // NewServer returns an HTTP server for the given service.
@@ -92,40 +98,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /chats/{chatID}/sync", s.handleSync)
 	mux.HandleFunc("GET /chats/{chatID}/ws", s.handleStream)
 
-	if s.limiter == nil {
-		return mux
+	var h http.Handler = mux
+	if s.limiter != nil {
+		h = s.limitRate(h)
 	}
-	return s.rateLimitMiddleware(mux)
-}
-
-// rateLimitMiddleware rejects requests beyond a client IP's budget with 429,
-// except /healthz so liveness probes are never throttled.
-func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if !s.limiter.Allow(clientIP(r)) {
-			w.Header().Set("Retry-After", "1")
-			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// clientIP extracts the request's source IP, stripping the port. Note this is
-// the immediate TCP peer, not an X-Forwarded-For value — a node deployed
-// behind a reverse proxy would see the proxy's IP for every client. Trusting
-// forwarded headers safely needs an explicit trusted-proxy configuration,
-// which is out of scope here.
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return s.logRequests(h)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -187,7 +164,7 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, service.ErrWrongContentType):
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 	default:
-		log.Printf("api: %s %s: %v", r.Method, r.URL.Path, err)
+		slog.Error("request failed", "method", r.Method, "route", routePath(r.Pattern), "error", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 	}
 }

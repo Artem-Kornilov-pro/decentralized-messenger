@@ -55,19 +55,35 @@ tidy: ## Tidy go.mod / go.sum
 	go mod tidy
 
 .PHONY: check
-check: fmt-check vet build test ## Run the full CI suite locally
+check: fmt-check vet build test ## Run the backend checks
 
 .PHONY: docker
 docker: ## Build the Docker image
 	docker build -f docker/Dockerfile -t $(DOCKER_IMAGE) .
 
 .PHONY: compose-up
-compose-up: ## Start the full stack (ScyllaDB, Redis, RabbitMQ, node, web)
+compose-up: ## Start the app on :8000 with ScyllaDB, Redis and RabbitMQ
 	docker compose up --build
 
+.PHONY: compose-monitoring
+compose-monitoring: ## Same, plus Grafana on :3000
+	docker compose --profile monitoring up --build
+
 .PHONY: compose-down
-compose-down: ## Stop the stack and remove volumes
-	docker compose down -v
+compose-down: ## Stop the stack, keeping its data
+	docker compose --profile monitoring down
+
+.PHONY: compose-clean
+compose-clean: ## Stop the stack and delete its data
+	docker compose --profile monitoring down -v
+
+.PHONY: web-dev
+web-dev: ## Run the frontend dev server on :5173 against a node on :8080
+	cd web && npm install && npm run dev
+
+.PHONY: web-check
+web-check: ## Lint, test and build the frontend
+	cd web && npm ci && npm run lint && npm test && npm run build
 
 .PHONY: clean
 clean: ## Remove build artifacts

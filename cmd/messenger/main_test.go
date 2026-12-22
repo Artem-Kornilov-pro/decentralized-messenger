@@ -116,3 +116,13 @@ func TestProbeHealth(t *testing.T) {
 		t.Fatal("unhealthy node reported healthy")
 	}
 }
+
+func TestParsePrefixes(t *testing.T) {
+	got, err := parsePrefixes(" 10.1.2.3/8, 192.168.0.1 ,")
+	if err != nil || len(got) != 2 || got[0].String() != "10.0.0.0/8" || got[1].String() != "192.168.0.1/32" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if _, err := parsePrefixes("nginx"); err == nil {
+		t.Fatal("expected an error for a host name")
+	}
+}

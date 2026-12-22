@@ -1,0 +1,46 @@
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+    server_tokens off;
+
+    # A 50 MiB video grows to about 67 MiB in base64; the node allows 72 MiB.
+    client_max_body_size 72m;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+
+    # Private keys live in this origin's localStorage, so no foreign code may run
+    # here. blob: is for photos and videos decrypted in the browser.
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    # File names in assets/ contain a content hash, so they never change.
+    location /assets/ {
+        try_files $uri =404;
+        expires 1y;
+    }
+
+    location /chats/ {
+        proxy_pass http://${API_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        # Overwritten rather than appended: a value sent by the client is not
+        # trustworthy, and the node rate-limits by this address.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_read_timeout 120s;
+        proxy_request_buffering off;
+        access_log off;
+    }
+}

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -129,7 +129,7 @@ func (r *RabbitMQ) run(l *link) {
 			return
 		}
 		r.setPublishChannel(l.publishCh)
-		log.Print("broker: reconnected to RabbitMQ")
+		slog.Info("reconnected to RabbitMQ")
 	}
 }
 
@@ -150,7 +150,7 @@ func (r *RabbitMQ) forward(l *link) {
 			}
 			var evt Event
 			if err := json.Unmarshal(d.Body, &evt); err != nil {
-				log.Printf("broker: skipping malformed event: %v", err)
+				slog.Warn("skipping malformed event", "error", err)
 				continue
 			}
 			_ = r.hub.Publish(evt)
@@ -173,7 +173,7 @@ func (r *RabbitMQ) reconnect() *link {
 			return l
 		}
 		delay = min(delay*2, reconnectMaxDelay)
-		log.Printf("broker: RabbitMQ is unavailable, next attempt in %s: %v", delay, err)
+		slog.Warn("RabbitMQ is unavailable", "retry_in", delay.String(), "error", err)
 	}
 }
 
